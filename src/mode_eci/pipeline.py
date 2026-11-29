@@ -3,7 +3,9 @@
 import copy
 import gc
 import random
+from itertools import repeat
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 import torch
@@ -11,6 +13,7 @@ from transformers import AutoTokenizer
 
 from .data import Corpus
 from .evaluation import evaluate, validation_metrics
+from .evidence import EvidenceSelector
 from .experts import Expert, collate
 from .features import RuleRouter, active_mask
 from .gate import QueryGate, gate_loss, masked_weights, teacher_targets
@@ -78,15 +81,22 @@ class Experiment:
         self.test_docs = self.corpus.documents_for(fold, "test")
         self.groups = document_groups(self.corpus, self.train_docs, config["inner_folds"], config["seed"])
         self.root = Path(config["output_dir"]) / config["experiment_id"] / f"seed_{config['seed']}" / f"fold_{fold}"
+        rules = config["rules"]
+        self.router = RuleRouter(rules["mode"], rules["spacy_model"], partition=rules.get("partition", "connective"))
+        evidence_settings = {}
+        if "C" in config["branches"] and config["input"].get("c_context") == "evidence":
+            self.router.load_parser()
+            evidence_settings["context_parser"] = self.router.parser_version
         # 门控目标可在同一组冻结专家上比较。各门控另有完整配置清单。
         expert_config = {key: value for key, value in config.items() if key != "gate"}
-        claim_run(self.root, {**self.task.metadata(), "expert_config": expert_config, "code": code_fingerprint(), "corpus": self.corpus.fingerprint,
+        claim_run(self.root, {**self.task.metadata(), **evidence_settings,
+                              "expert_config": expert_config, "code": code_fingerprint(), "corpus": self.corpus.fingerprint,
                               "train_documents": self.train_docs, "dev_documents": self.dev_docs,
                               "test_documents": self.test_docs, "inner_groups": self.groups, "test_only": config["test_only"],
                               "assets": {section: model_identity(config[section]) for section in ("model", "gate", "retrieval")
                                          if section != "retrieval" or not config["test_only"]}})
-        self.router = RuleRouter(config["rules"]["mode"], config["rules"]["spacy_model"])
         self.encoder = encoder
+        self.evidence_selector = None
         self.features = None
         self.contexts = {}
 
@@ -107,13 +117,16 @@ class Experiment:
             else:
                 records = [{"pair_id": p["pair_id"], "features": self.router(self.corpus.query(p))} for p in self.corpus.pairs]
                 write_jsonl(path, records)
-                write_json(self.root / "rule_manifest.json", {"settings": self.config["rules"], "parser": self.router.parser_version})
+                write_json(self.root / "rule_manifest.json", {"settings": self.config["rules"], "partition": self.router.partition,
+                                                              "parser": self.router.parser_version})
             self.features = {r["pair_id"]: r["features"] for r in records}
         return self.features
 
     def get_encoder(self):
         if self.encoder is None:
             self.encoder = HashEncoder() if self.config["test_only"] else MPNetEncoder(self.config["retrieval"])
+        if self.encoder.test_only and not self.config["test_only"]:
+            raise ValueError("HashEncoder is test_only")
         return self.encoder
 
     def scope_documents(self, scope):
@@ -138,6 +151,8 @@ class Experiment:
                 index = DemoIndex.load(location)
                 if index.metadata["train_documents"] != sorted(train):
                     raise ValueError("Index training documents differ")
+                if index.metadata.get("partition", "connective") != self.router.partition:
+                    raise ValueError("Index demo partition differs")
             else:
                 index = DemoIndex.build(self.corpus, train, self.router, self.get_encoder(), self.config["retrieval"], self.config["test_only"])
                 index.save(location)
@@ -175,9 +190,16 @@ class Experiment:
         if branch.startswith("D") and branch != "D_all":
             pairs = [p for p in pairs if features[p["pair_id"]]["demo_cell"] == branch]
         plans = self.retrieval_plans(context, documents) if branch.startswith("D") else {}
+        if branch == "C" and self.config["input"].get("c_context") == "evidence":
+            if self.evidence_selector is None:
+                self.evidence_selector = EvidenceSelector(self.router.parse, self.get_encoder())
+            queries = [self.corpus.query(pair) for pair in pairs]
+            evidence_plans = self.evidence_selector.plans(queries)
+        else:
+            queries = (self.corpus.query(pair) for pair in pairs)
+            evidence_plans = repeat(None)
         rows = []
-        for pair in pairs:
-            query = self.corpus.query(pair)
+        for pair, query, evidence in zip(pairs, queries, evidence_plans):
             feature = features[pair["pair_id"]]
             demos, plan = [], None
             if branch.startswith("D"):
@@ -196,7 +218,7 @@ class Experiment:
                     plan = dict(plan, displayed_labels=labels)
             # 通用专家沿用每条查询所属分支的检索及模板，只有参数共享。
             input_branch = feature["demo_cell"] if branch == "D_all" else branch
-            built = builder.build(query, input_branch, feature, demos, graph_text, labels)
+            built = builder.build(query, input_branch, feature, demos, graph_text, labels, evidence=evidence)
             if branch == "G" and built["coverage"]["graph_edges_retained"] == 0:
                 continue
             rows.append(dict(built, pair_id=pair["pair_id"], doc_id=pair["doc_id"],
@@ -309,6 +331,7 @@ class Experiment:
         combined = {p["pair_id"]: {**self.task.metadata(), "pair_id": p["pair_id"], "doc_id": p["doc_id"], "features": self.get_features()[p["pair_id"]],
                                     "experts": {}, "source_scope": scope, "test_only": self.config["test_only"]}
                     for p in self.corpus.pairs_for(documents)}
+        c_preprocessing = None
         for branch in self.config["branches"]:
             destination = context["directory"] / "experts" / branch
             training_record = read_json(destination / "training.json")
@@ -318,7 +341,14 @@ class Experiment:
                 continue
             model = Expert.load(destination / "checkpoint", self.task).to(device_name(self.config["training"]["device"]))
             builder = self.input_builder(model.tokenizer, model.head)
+            if branch == "C":
+                cached = len(self.evidence_selector.vectors) if self.evidence_selector is not None else 0
+                started = perf_counter()
             rows = self.expert_rows(context, documents, branch, builder, demo_variant, graphs)
+            if branch == "C":
+                c_preprocessing = {"pairs": len(rows), "seconds": perf_counter() - started,
+                                   "new_embeddings": (len(self.evidence_selector.vectors) - cached
+                                                      if self.evidence_selector is not None else 0)}
             predictions = predict_expert(model, rows, self.config["training"])
             for row, prediction in zip(rows, predictions):
                 combined[row["pair_id"]]["experts"][branch] = dict(prediction, text=row["text"], coverage=row["coverage"], retrieval=row["retrieval"])
@@ -326,7 +356,8 @@ class Experiment:
             del model
         records = list(combined.values())
         write_jsonl(path, records)
-        write_json(directory / "complete.json", {"count": len(records), "records_sha256": digest(records)})
+        write_json(directory / "complete.json", {"count": len(records), "records_sha256": digest(records),
+                                                 "c_preprocessing": c_preprocessing})
         return records
 
     def generate_oof(self):
@@ -512,6 +543,9 @@ class Experiment:
         write_jsonl(directory / "error_cases.jsonl", [dict(row, gold=self.task.label(self.corpus.by_id[row["pair_id"]]["label"]))
                                                      for row in predictions if row["label"] != self.task.label(self.corpus.by_id[row["pair_id"]]["label"])])
         report = evaluate(self.corpus.pairs_for(documents), predictions, self.task)
+        if "c_context" in report["input_diagnostics"]:
+            path = self.root / "final" / "predictions" / f"{split}_{demo_variant}" / "complete.json"
+            report["input_diagnostics"]["c_context"]["preprocessing"] = read_json(path).get("c_preprocessing")
         write_json(directory / "metrics.json", report)
         return directory, report
 

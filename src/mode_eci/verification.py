@@ -16,7 +16,7 @@ from .io import code_fingerprint, read_json, read_jsonl, write_json, write_jsonl
 from .tasks import get_task
 
 
-def make_fixture(directory):
+def make_fixture(directory, partition="connective"):
     directory = Path(directory)
     documents, pairs = [], []
     patterns = [
@@ -25,6 +25,16 @@ def make_fixture(directory):
         (["The engine overheated .", "As a result it stopped ."], [("overheated", 0), ("stopped", 1)]),
         (["A pipe burst .", "The basement filled with water ."], [("burst", 0), ("filled", 1)]),
     ]
+    if partition == "repeated_mention":
+        patterns = [
+            patterns[0],
+            (["The engine overheated .", "Because it overheated , the engine stopped ."],
+             [("overheated", 0), ("stopped", 1)]),
+            (["A pipe burst .", "Water flowed downstairs .", "The basement filled with water ."],
+             [("burst", 0), ("filled", 2)]),
+            (["The blast shattered the windows .", "People ran outside .", "Debris blocked a lane .",
+              "Rescue crews arrived .", "Workers repaired the roof ."], [("blast", 0), ("repaired", 4)]),
+        ]
     for number in range(18):
         doc_id = f"{number // 3 + 1}_fixture_{number}"
         sentences, events = [], []
@@ -92,7 +102,7 @@ def make_tiny_models(directory):
 def fixture_config(base, directory, head="bert_mlm"):
     config = copy.deepcopy(base)
     directory = Path(directory).resolve()
-    data = make_fixture(directory / "data")
+    data = make_fixture(directory / "data", config["rules"].get("partition", "connective"))
     bert, bart, roberta = make_tiny_models(directory / "models")
     config.update(experiment_id=f"test_only_{head}", test_only=True, data_dir=str(data), output_dir=str(directory / "artifacts"), inner_folds=2)
     if config.get("task", "direction") == "existence":

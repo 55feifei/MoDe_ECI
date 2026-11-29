@@ -9,6 +9,7 @@ from pathlib import Path
 
 import yaml
 
+from .features import DEMO_PARTITIONS
 from .tasks import get_task
 
 
@@ -129,6 +130,8 @@ def validate_config(config):
     choices = {
         "head": (config["model"]["head"], {"bert_mlm", "bert_cls", "bart_relation", "bart_slots"}),
         "rule": (config["rules"]["mode"], {"scope", "lexical"}),
+        "rules.partition": (config["rules"].get("partition", "connective"), DEMO_PARTITIONS),
+        "input.c_context": (config["input"].get("c_context", "window"), ("window", "evidence")),
         "retrieval": (config["retrieval"]["strategy"], {"R0", "R1", "R2", "R3"}),
         "pool": (config["retrieval"]["pool"], {"four", "single"}),
         "gate": (config["gate"]["objective"], {"G1", "G2", "G3"}),

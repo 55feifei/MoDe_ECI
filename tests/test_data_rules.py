@@ -23,11 +23,37 @@ def test_cross_cells_and_active_experts(assets):
     assert active_mask("D2", branches) == [False, True, False, False, True, True, True]
 
 
+@pytest.mark.parametrize("distance,repeated,expected", [
+    (0, False, "D1"), (1, False, "D3"), (3, False, "D3"), (4, False, "D4"), (4, True, "D2"),
+])
+def test_repeated_mention_partition_uses_the_two_target_sentences(distance, repeated, expected):
+    sentences = [{"id": 10 + i * 7, "tokens": ["Depot", "fire", "evacuation"], "token_ids": [5 * i + j for j in range(3)]}
+                 for i in range(5)]
+    if distance:
+        sentences[0]["tokens"][-1] = "evacuations"
+        if not repeated:
+            sentences[distance]["tokens"] = ["Depot", "firefighters", "evacuation"]
+    query = {"doc_id": "repeat", "sentences": sentences,
+             "e1": {"sentence_id": 10, "token_ids": [0, 1], "text": "DEPOT FIRE"},
+             "e2": {"sentence_id": sentences[distance]["id"], "token_ids": [5 * distance + 2], "text": "evacuation"}}
+    router = RuleRouter("lexical", partition="repeated_mention")
+    features = router(query)
+    assert features["demo_cell"] == expected
+    assert features["sentence_distance"] == distance
+    assert features["repeated_mention"] is repeated
+    assert router(dict(query, e1=query["e2"], e2=query["e1"], label=2)) == features
+
+
 def test_scope_rules_cover_negation_and_unrelated_cues(assets):
     _, corpus = assets
     router = RuleRouter("scope")
     query = copy.deepcopy(corpus.query(corpus.pairs[0]))
     assert router(query)["demo_cell"] == "D1"
+    original = router(query)
+    trial = RuleRouter("scope", partition="repeated_mention")(query)
+    assert {name: trial[name] for name in ("connectives", "groups", "dependency_path")} == {
+        name: original[name] for name in ("connectives", "groups", "dependency_path")
+    }
     cross = corpus.query(corpus.pairs[2])
     assert router(cross)["demo_cell"] == "D3"
     query = corpus.query(corpus.pairs[1])

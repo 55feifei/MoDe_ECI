@@ -28,6 +28,24 @@ R3 的结构路从正标签全池召回跨主题候选，与语义路合并后�
 
 默认三类各选一个 demo，由样本 ID 和固定种子打乱位置；2-demo 的正方向也由无 gold 种子规则决定。只有 D 在训练和推理中都使用 demo；C 增加文档句子，S 使用目标句，M 仅用事件表面形式。
 
+## D 分库与 C 全文证据对照
+
+`rules.partition: repeated_mention` 用全文句序与事件短语复现划分 D 专家。同句进入 D1。跨句且任一事件短语在另一事件的目标句复现，进入 D2。其余事件对按句距 1–3 和 ≥4 分别进入 D3 与 D4。复现按连续完整词匹配并忽略大小写。训练查询和同库 demo 用同一条规则。默认分库为 `connective`，原来的 `rules.mode` 继续控制线索和句法特征。
+
+`input.c_context: evidence` 先保留包含目标事件的分句，再扫描全文。候选句对任一事件的 `0.85 × MPNet 余弦 + 0.15 × 完整短语匹配` 达到 0.33 即入围。按两端得分的 `0.6 × 较高分 + 0.4 × 较低分` 排序，优先为尚未覆盖的事件选句。无入围句时，跨句查询补充目标之间的句子，同句查询补充最近的邻句。证据按原文顺序输入 C。目标分句优先占用输入预算，其余位置装入能放下的证据。默认模式 `window` 使用原上下文裁剪。
+
+`audit-rules` 输出完整外层训练集每库的原始三类计数。C 的 `coverage.context_evidence` 记录入围句、两端得分、实际保留与超预算的句子及回退方式。结果的 `input_diagnostics.c_context` 汇总 token 数、回退频率和输入预处理计时。计时包括选择与打包，记录本批新编码文本数，供区分是否命中 MPNet 向量缓存。
+
+使用 `configs/roberta_mlm_r2_evidence_direction.yaml` 和 `configs/roberta_mlm_r2_evidence_existence.yaml` 运行正式对照。四组共享划分与训练设置，分别运行旧基线、仅 D 分库、仅 C 证据和两项同时启用。每组使用独立实验 ID。
+
+```bash
+python -m mode_eci --config configs/roberta_mlm_r2_evidence_direction.yaml --fold 0 audit-rules
+python scripts/run_evidence_comparison.py --config configs/roberta_mlm_r2_evidence_direction.yaml --seed 3407 --fold 0 --stage development --output runs/d_c_direction_3407
+python scripts/run_evidence_comparison.py --config configs/roberta_mlm_r2_evidence_existence.yaml --seed 3407 --fold 0 --stage development --output runs/d_c_existence_3407
+```
+
+每个任务的 `dev.json` 汇总 D、C、等权和 G3 的 F1、存在性 AP、句距 ≥4 的召回率及文档级配对 F1 差值区间。开发完成并冻结定义后，使用相同的参数和输出目录运行 `--stage test`。测试阶段读取已训练权重。`scripts/create_config.py` 的 `--partition` 和 `--c-context` 可独立设置分库与证据模式。
+
 ## 通用 demo 专家预训练
 
 `model.demo_pretraining: true` 在每个 scope 中增加一个训练阶段 `experts/D_all`。它使用该 scope 的全部训练查询；每条查询仍按自身的 D1–D4 类型从相应训练库检索，模板、demo 清单及监督标签与专门化阶段一致。D_all 按全部开发查询的任务 F1、再按 NLL 选择 checkpoint。随后 D1–D4 分别加载同一 scope 的最佳 D_all 参数，只在所属类别查询上继续微调。若开发集没有该分支的同类查询，则用全部开发查询选 checkpoint。优化器和学习率调度在微调前重新初始化。

@@ -112,10 +112,17 @@ def input_diagnostics(predictions, task="direction"):
     task = get_task(task)
     truncated, counts, following, missing = Counter(), Counter(), Counter(), Counter()
     missing_strata = Counter()
+    c_tokens, c_fallbacks = [], Counter()
     for row in predictions:
         for branch, expert in row["experts"].items():
             counts[branch] += 1
-            truncated[branch] += expert["coverage"]["truncated"]
+            coverage = expert["coverage"]
+            truncated[branch] += coverage["truncated"]
+            if branch == "C":
+                if coverage.get("token_counts"):
+                    c_tokens.append(coverage["token_counts"][0])
+                if "context_evidence" in coverage:
+                    c_fallbacks[coverage["context_evidence"]["fallback"] or "ranked"] += 1
             plan = expert["retrieval"]
             if plan is not None:
                 for label in plan["missing_labels"]:
@@ -127,10 +134,15 @@ def input_diagnostics(predictions, task="direction"):
                 if displayed:
                     following["n"] += 1
                     following["last_demo_label_matches_expert"] += int(np.argmax(expert["probabilities"])) == displayed[-1]
-    return {"expert_availability": {branch: count / len(predictions) for branch, count in counts.items()},
-            "truncation_rate": {branch: truncated[branch] / count for branch, count in counts.items()},
-            "demo_missing_labels": dict(missing), "demo_missing_strata": dict(missing_strata),
-            "last_demo_follow_counts": dict(following)}
+    report = {"expert_availability": {branch: count / len(predictions) for branch, count in counts.items()},
+              "truncation_rate": {branch: truncated[branch] / count for branch, count in counts.items()},
+              "demo_missing_labels": dict(missing), "demo_missing_strata": dict(missing_strata),
+              "last_demo_follow_counts": dict(following)}
+    if c_tokens:
+        report["c_context"] = {"mean_tokens": float(np.mean(c_tokens)), "median_tokens": float(np.median(c_tokens)),
+                               "p95_tokens": float(np.quantile(c_tokens, 0.95)), "mode_counts": dict(c_fallbacks),
+                               "fallback_rate": 1 - c_fallbacks["ranked"] / c_fallbacks.total() if c_fallbacks else None}
+    return report
 
 
 def complementarity(pairs, predictions, task="direction"):

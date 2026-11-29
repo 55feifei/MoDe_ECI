@@ -7,7 +7,7 @@ import random
 import shutil
 from pathlib import Path
 
-from .data import Corpus, download_esc, prepare_esc
+from .data import LABELS, Corpus, download_esc, prepare_esc
 from .io import load_config, read_jsonl, write_json
 
 
@@ -121,21 +121,26 @@ def main(argv=None):
             random.Random(config["seed"]).shuffle(pairs)
             per_cell = (args.sample + 3) // 4
             counts, selected = {}, []
+            training_counts = {cell: dict.fromkeys(LABELS, 0) for cell in ("D1", "D2", "D3", "D4")}
             for pair in pairs:
                 cell = features[pair["pair_id"]]["demo_cell"]
+                training_counts[cell][LABELS[pair["label"]]] += 1
                 if counts.get(cell, 0) < per_cell and len(selected) < args.sample:
                     selected.append(pair)
                     counts[cell] = counts.get(cell, 0) + 1
             path = experiment.root / "rule_audit.csv"
             with path.open("w", encoding="utf-8-sig", newline="") as stream:
                 writer = csv.writer(stream)
-                writer.writerow(["pair_id", "demo_cell", "gold", "lexical_hits", "unresolved", "text", "review_status", "reason"])
+                writer.writerow(["pair_id", "demo_cell", "gold", "lexical_hits", "unresolved", "text", "review_status", "reason",
+                                 "partition", "sentence_distance", "repeated_mention"])
                 from .features import pair_text
                 for pair in selected:
                     f = features[pair["pair_id"]]
                     writer.writerow([pair["pair_id"], f["demo_cell"], pair["label"], ";".join(f["lexical_hits"]), f["unresolved"],
-                                     pair_text(experiment.corpus.query(pair)), "", ""])
-            output = {"path": str(path), "sampled": len(selected), "counts": counts}
+                                     pair_text(experiment.corpus.query(pair)), "", "", experiment.router.partition,
+                                     f["sentence_distance"], f.get("repeated_mention")])
+            output = {"path": str(path), "sampled": len(selected), "counts": counts,
+                      "partition": experiment.router.partition, "training_label_counts": training_counts}
         elif args.command == "train-experts":
             experiment.train_experts(args.scope, args.branches)
             output = {"status": "complete", "scope": args.scope}

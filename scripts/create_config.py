@@ -19,6 +19,8 @@ def main():
     parser.add_argument("--pool", choices=["four", "single"])
     parser.add_argument("--demo-count", type=int, choices=[2, 3])
     parser.add_argument("--rule", choices=["scope", "lexical"])
+    parser.add_argument("--partition", choices=["connective", "repeated_mention"])
+    parser.add_argument("--c-context", choices=["window", "evidence"])
     parser.add_argument("--branches", nargs="+")
     parser.add_argument("--review-file")
     parser.add_argument("--graph", action="store_true")
@@ -33,6 +35,7 @@ def main():
     config = yaml.safe_load(Path(args.base).read_text(encoding="utf-8"))
     for flag, section, name in [("seed", None, "seed"), ("task", None, "task"), ("strategy", "retrieval", "strategy"), ("pool", "retrieval", "pool"),
                                 ("demo_count", "retrieval", "demo_count"), ("rule", "rules", "mode"),
+                                ("partition", "rules", "partition"), ("c_context", "input", "c_context"),
                                 ("branches", None, "branches"), ("review_file", "retrieval", "review_file"),
                                 ("learning_rate", "training", "learning_rate"), ("teacher_temperature", "gate", "teacher_temperature"),
                                 ("teacher_weight", "gate", "teacher_weight")]:

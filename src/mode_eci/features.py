@@ -4,6 +4,7 @@ import re
 from collections import deque
 
 RULE_VERSION = "target_scope_v1"
+DEMO_PARTITIONS = ("connective", "repeated_mention")
 BRANCHES = ("D1", "D2", "D3", "D4", "C", "S", "M", "G")
 CONNECTIVES = {
     "reason": ("because", "because of", "due to", "owing to"),
@@ -24,6 +25,12 @@ def event_sentences(query):
 def sentence_distance(query):
     order = {s["id"]: i for i, s in enumerate(query["sentences"])}
     return abs(order[query["e1"]["sentence_id"]] - order[query["e2"]["sentence_id"]])
+
+
+def contains_event_phrase(tokens, phrase):
+    words = [token.casefold() for token in tokens]
+    mention = phrase.casefold().split()
+    return bool(mention) and any(words[i:i + len(mention)] == mention for i in range(len(words) - len(mention) + 1))
 
 
 def marked_tokens(sentence, query):
@@ -57,25 +64,31 @@ def active_mask(cell, branches, graph_available=False):
 
 
 class RuleRouter:
-    """scope 使用依存范围；lexical 复现 v3 的目标句词表代理。
+    """mode 控制线索特征，partition 控制训练和检索的 D 分库。"""
 
-    歧义词在主规则中不单独触发。解析成功但不能连接两目标时记录
-    unresolved，分到无线索库；这不是把该样本判为 NONE。
-    """
-
-    def __init__(self, mode="scope", spacy_model="en_core_web_sm"):
+    def __init__(self, mode="scope", spacy_model="en_core_web_sm", *, partition="connective"):
+        if partition not in DEMO_PARTITIONS:
+            raise ValueError(f"Unknown demo partition: {partition}")
         self.mode = mode
+        self.partition = partition
+        self.spacy_model = spacy_model
         self.cache = {}
         self.parser_version = None
         if mode == "scope":
+            self.load_parser()
+
+    def load_parser(self):
+        if self.parser_version is None:
             import spacy
             from spacy.tokens import Doc
-            self.nlp = spacy.load(spacy_model, disable=["ner"])
+
+            self.nlp = spacy.load(self.spacy_model, disable=["ner"])
             self.Doc = Doc
-            self.parser_version = {"spacy": spacy.__version__, "model": spacy_model,
+            self.parser_version = {"spacy": spacy.__version__, "model": self.spacy_model,
                                    "version": self.nlp.meta["version"]}
 
     def parse(self, query, sentence):
+        self.load_parser()
         key = (query["doc_id"], sentence["id"])
         if key not in self.cache:
             doc = self.Doc(self.nlp.vocab, words=sentence["tokens"], spaces=[True] * len(sentence["tokens"]))
@@ -167,8 +180,9 @@ class RuleRouter:
         return []
 
     def __call__(self, query):
+        endpoints = event_sentences(query)
         found, accepted = [], []
-        for sentence in event_sentences(query):
+        for sentence in endpoints:
             text = " ".join(sentence["tokens"])
             matches = [(term, group, m) for term, group, pattern in PATTERNS for m in pattern.finditer(text)]
             found.extend((term, group) for term, group, _ in matches)
@@ -176,9 +190,20 @@ class RuleRouter:
                             else [(term, group) for term, group, _ in matches])
         distance = sentence_distance(query)
         cell = ("D1" if accepted else "D2") if distance == 0 else ("D3" if accepted else "D4")
-        return {"demo_cell": cell, "sentence_distance": distance, "distance_bucket": min(distance, 4),
-                "connectives": sorted({t for t, _ in accepted}), "groups": sorted({g for _, g in accepted}),
-                "lexical_hits": sorted({t for t, _ in found}),
-                "unresolved": bool(found and not accepted),
-                "ambiguous_hits": sorted({t for t, g in found if g == "ambiguous"}),
-                "dependency_path": self.dependency_path(query), "rule_version": RULE_VERSION, "mode": self.mode}
+        features = {"demo_cell": cell, "sentence_distance": distance, "distance_bucket": min(distance, 4),
+                    "connectives": sorted({t for t, _ in accepted}), "groups": sorted({g for _, g in accepted}),
+                    "lexical_hits": sorted({t for t, _ in found}), "unresolved": bool(found and not accepted),
+                    "ambiguous_hits": sorted({t for t, g in found if g == "ambiguous"}),
+                    "dependency_path": self.dependency_path(query), "rule_version": RULE_VERSION, "mode": self.mode}
+        if self.partition == "repeated_mention":
+            repeated = False
+            if distance:
+                tokens = {s["id"]: s["tokens"] for s in endpoints}
+                first, second = query["e1"], query["e2"]
+                repeated = (contains_event_phrase(tokens[second["sentence_id"]], first["text"])
+                            or contains_event_phrase(tokens[first["sentence_id"]], second["text"]))
+                cell = "D2" if repeated else ("D3" if distance <= 3 else "D4")
+            else:
+                cell = "D1"
+            features.update(demo_cell=cell, partition=self.partition, repeated_mention=repeated)
+        return features

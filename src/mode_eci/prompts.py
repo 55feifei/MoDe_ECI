@@ -32,7 +32,7 @@ def context_text(query, selected):
     return "\n".join(lines)
 
 
-def crop_context(query, sentence_ids, fits):
+def crop_context(query, sentence_ids, fits, *, allowed_positions=None):
     """优先保留全部事件 token，再按目标句、间隔句、邻句扩展。
 
     二分选择确定性优先序的前缀，以免对长文档逐词反复分词。检查的是
@@ -50,7 +50,8 @@ def crop_context(query, sentence_ids, fits):
         selected[sid] = {i for i, tid in enumerate(sentence["token_ids"]) if tid in mandatory}
         anchors = sorted(selected[sid])
         priority = 0 if sid in target_sids else (1 if bounds[0] < positions[sid] < bounds[-1] else 2)
-        for i in range(len(sentence["tokens"])):
+        available = range(len(sentence["tokens"])) if allowed_positions is None else allowed_positions[sid]
+        for i in available:
             if i not in selected[sid]:
                 distance = min(abs(i - anchor) for anchor in anchors) if anchors else min(abs(positions[sid] - x) for x in bounds)
                 candidates.append((priority, distance, positions[sid], i, sid))
@@ -78,9 +79,63 @@ def crop_context(query, sentence_ids, fits):
         count = low
         full, keep = version(count)
     retained = sum(len(p) for p in keep.values())
-    original = sum(len(s["tokens"]) for s in query["sentences"] if s["id"] in sentence_ids)
+    original = sum(len(p) for p in selected.values()) + len(candidates)
     return full, {"retained_sentence_ids": [s["id"] for s in query["sentences"] if keep.get(s["id"])],
                   "original_words": original, "retained_words": retained, "truncated": count < len(candidates)}
+
+
+def pack_evidence(query, plan, fits):
+    def with_candidate(selected, candidate):
+        sid = candidate.sentence_id
+        return selected | {sid: selected.get(sid, frozenset()).union(candidate.positions)}
+
+    chosen, skipped = [], []
+    body = context_text(query, plan.targets)
+    targets_truncated = not fits(body)
+    if targets_truncated:
+        body, coverage = crop_context(query, plan.targets, fits, allowed_positions=plan.targets)
+        skipped = plan.candidates
+    else:
+        selected = plan.targets.copy()
+        for candidate in plan.candidates:
+            selected = with_candidate(selected, candidate)
+        full_body = context_text(query, selected)
+        if fits(full_body):
+            body = full_body
+            chosen = plan.candidates
+        else:
+            selected = plan.targets.copy()
+            pending = list(plan.candidates)
+            covered = set()
+            while pending:
+                index = 0
+                if len(covered) == 1:
+                    index = next((i for i, candidate in enumerate(pending) if candidate.covered_events - covered), 0)
+                candidate = pending.pop(index)
+                trial = with_candidate(selected, candidate)
+                trial_body = context_text(query, trial)
+                if fits(trial_body):
+                    selected, body = trial, trial_body
+                    chosen.append(candidate)
+                    covered.update(candidate.covered_events)
+                else:
+                    skipped.append(candidate)
+        coverage = {
+            "retained_sentence_ids": [s["id"] for s in query["sentences"] if s["id"] in selected],
+            "retained_words": sum(len(p) for p in selected.values()),
+            "truncated": bool(skipped),
+        }
+    chosen_ids = {candidate.sentence_id for candidate in chosen}
+    coverage["original_words"] = sum(len(p) for p in plan.targets.values()) + sum(len(c.positions) for c in plan.candidates)
+    coverage["context_evidence"] = {
+        "ranked": [{"sentence_id": c.sentence_id, "event_scores": list(c.event_scores), "score": c.score}
+                   for c in plan.candidates if c.event_scores is not None],
+        "fallback": plan.fallback,
+        "retained_evidence_ids": [s["id"] for s in query["sentences"] if s["id"] in chosen_ids],
+        "budget_skipped_ids": [c.sentence_id for c in skipped],
+        "target_clauses_truncated": targets_truncated,
+    }
+    return body, coverage
 
 
 class InputBuilder:
@@ -119,7 +174,7 @@ class InputBuilder:
             self.demo_cache[key] = (prefix + text + suffix, coverage)
         return self.demo_cache[key]
 
-    def build(self, query, branch, features, demos=(), graph_text="", demo_labels=None):
+    def build(self, query, branch, features, demos=(), graph_text="", demo_labels=None, *, evidence=None):
         tokenizer = self.tokenizers[0]
         instruction = "Task: Identify the causal relation between E1 and E2.\n"
         if self.task.name == "existence":
@@ -139,11 +194,19 @@ class InputBuilder:
             suffix = "\nRelation: <SLOT>"
         graph_lines = graph_text.splitlines()
         original_graph_edges = len(graph_lines)
+
+        def fits(body):
+            return self.fits(prefix + body + suffix, self.settings["max_length"])
+
         if branch == "M":
             body = f"E1: <E1> {query['e1']['text']} </E1>; E2: <E2> {query['e2']['text']} </E2>"
             coverage = {"retained_sentence_ids": [], "original_words": 0, "retained_words": 0, "truncated": False}
-            if not self.fits(prefix + body + suffix, self.settings["max_length"]):
+            if not fits(body):
                 raise ValueError(f"Event mentions exceed input budget: {query['pair_id']}")
+        elif branch == "C" and self.settings.get("c_context", "window") == "evidence":
+            if evidence is None:
+                raise ValueError("C requires a document evidence plan")
+            body, coverage = pack_evidence(query, evidence, fits)
         else:
             sentences = query["sentences"] if branch == "C" else event_sentences(query)
             if graph_lines:
@@ -158,8 +221,7 @@ class InputBuilder:
                     graph_lines.pop()
                 if not graph_lines:
                     suffix = relation_suffix
-            body, coverage = crop_context(query, {s["id"] for s in sentences},
-                                          lambda text: self.fits(prefix + text + suffix, self.settings["max_length"]))
+            body, coverage = crop_context(query, {s["id"] for s in sentences}, fits)
         text = prefix + body + suffix
         encoded = tokenizer(text, add_special_tokens=True, truncation=False)
         if len(encoded["input_ids"]) > self.settings["max_length"]:

@@ -208,4 +208,4 @@ python scripts/verify_local_assets.py --data-dir F:\MoDE_ECI_research\data\esc -
 
 所有配置都注入了 `PYTHONPATH=src` 和 `PYTHONIOENCODING=utf-8`。默认 `justMyCode: true`，只停在项目代码；要单步进入 `transformers`/`torch`，改成 `false`。
 
-真实配置的 `scope` 规则需要 spaCy 和 `en_core_web_sm`，MPNet 检索需要 `sentence-transformers`。想先跑通流程可选择 `MoDE ECI: verify-local`，它使用 `test_only` 微型随机模型和 `rules.mode=lexical`，不依赖 spaCy 或 MPNet 下载。
+真实配置的 `scope` 规则与 C 的 `evidence` 模式需要 spaCy 和 `en_core_web_sm`，MPNet 检索需要 `sentence-transformers`。默认 `verify-local` 使用 `test_only` 微型随机模型与词表线索。启用 C 证据模式时，本地验收使用 spaCy 分句和离线测试向量。D 分库与 C 证据的配置及四组比较命令见 [实验定义](EXPERIMENTS.md#d-分库与-c-全文证据对照)。

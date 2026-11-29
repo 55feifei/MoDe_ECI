@@ -115,7 +115,7 @@ class DemoIndex:
         for record, similarity in zip(records, similarities):
             record["event_similarity"] = similarity
         metadata = {"train_documents": sorted(documents), "encoder": encoder.identity,
-                    "settings": settings, "parser": router.parser_version, "rule_mode": router.mode,
+                    "settings": settings, "parser": router.parser_version, "rule_mode": router.mode, "partition": router.partition,
                     "corpus": corpus.fingerprint, "test_only": test_only,
                     "review_sha256": None if settings["review_file"] is None else file_digest(settings["review_file"])}
         metadata["vectors_sha256"] = hashlib.sha256(vectors.tobytes()).hexdigest()

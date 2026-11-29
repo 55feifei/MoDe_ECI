@@ -4,7 +4,9 @@ import numpy as np
 import pytest
 
 from mode_eci.features import RuleRouter, retrieval_text
+from mode_eci.data import Corpus
 from mode_eci.retrieval import DemoIndex, HashEncoder
+from mode_eci.verification import make_fixture
 
 
 def make_index(assets):
@@ -62,3 +64,25 @@ def test_hash_encoder_cannot_make_research_index(assets):
     config, corpus = assets
     with pytest.raises(ValueError, match="test_only"):
         DemoIndex.build(corpus, corpus.documents_for("0", "train"), RuleRouter("lexical"), HashEncoder(), config["retrieval"], False)
+
+
+def test_repeated_mention_demo_pools_match_full_document_queries(assets, tmp_path):
+    config, _ = assets
+    corpus = Corpus(make_fixture(tmp_path, "repeated_mention"))
+    router = RuleRouter("lexical", partition="repeated_mention")
+    encoder = HashEncoder()
+    train = corpus.documents_for("0", "train")
+    index = DemoIndex.build(corpus, train, router, encoder, config["retrieval"], True)
+    assert index.metadata["partition"] == "repeated_mention"
+
+    queries = [corpus.query(pair) for pair in corpus.pairs_for(train)[:4]]
+    features = [router(query) for query in queries]
+    assert [f["demo_cell"] for f in features] == ["D1", "D2", "D3", "D4"]
+    for query, feature, plan in zip(queries, features, index.retrieve_many(queries, features, encoder, config["retrieval"], 3407)):
+        assert not plan["missing_labels"]
+        for demo in plan["demos"]:
+            record = index.by_id[demo["pair_id"]]
+            assert record["doc_id"] in train and record["doc_id"] != query["doc_id"]
+            assert record["features"]["demo_cell"] == feature["demo_cell"]
+            assert record["features"]["sentence_distance"] == feature["sentence_distance"]
+            assert "label" not in record["query"]

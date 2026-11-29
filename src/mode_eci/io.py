@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -111,6 +112,15 @@ def load_config(path):
 def validate_config(config):
     """仅在配置边界检查会改变实验定义的选项。"""
     task = get_task(config.get("task", "direction"))
+    for section in ("model", "gate"):
+        alpha = config[section].get("focal_alpha")
+        if alpha is None:
+            continue
+        if (not isinstance(alpha, (list, tuple)) or len(alpha) != task.num_labels
+                or not all(type(weight) in (int, float) and math.isfinite(weight) and weight >= 0 for weight in alpha)
+                or not any(alpha)):
+            raise ValueError(f"{section}.focal_alpha requires finite nonnegative weights in label order {task.labels} "
+                             "with at least one positive weight")
     if task.name == "existence":
         if config["graph"]["enabled"] or "G" in config["branches"]:
             raise ValueError("Existence task does not support graph expert G")

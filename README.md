@@ -9,7 +9,7 @@ $python = "F:\MoDE_ECI_research\.venv\Scripts\python.exe"
 
 进度和最终审核位于 `runs/roberta_dall_seed3407_gpu_e15_p5_focal2/`。训练权重保存在配置指定的实验目录中。
 
-v4.1 的多专家方案用规则选择四类 demo 分支之一，用 MPNet 检索训练示例，由各专家预测事件对的因果关系。默认使用独立的 RoBERTa-base 门控融合专家概率。专家分类和门控的融合分类使用等权 Focal Loss（各类 α=1，γ=2）。正式训练和评测在服务器执行，本机用微型随机模型及少量真实资产验证实现。
+v4.1 的多专家方案用规则选择四类 demo 分支之一，用 MPNet 检索训练示例，由各专家预测事件对的因果关系。默认使用独立的 RoBERTa-base 门控融合专家概率。专家分类和门控的融合分类使用 Focal Loss（γ=2，各类 α 默认等于 1）。`scripts/create_config.py --focal-alpha` 按任务标签顺序为两者设置类别权重。正式训练和评测在服务器执行，本机用微型随机模型及少量真实资产验证实现。
 
 ## 已实现的方法
 

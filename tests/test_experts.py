@@ -25,9 +25,10 @@ def test_focal_loss_on_easy_and_hard_targets():
 
 
 @pytest.mark.parametrize("head", ["bert_mlm", "bert_cls", "bart_relation", "bart_slots"])
-def test_gradients_fixed_decoder_and_checkpoint_roundtrip(assets, tmp_path, head):
+@pytest.mark.parametrize("focal_alpha", [None, [0.25, 0.75, 0.75]])
+def test_gradients_fixed_decoder_and_checkpoint_roundtrip(assets, tmp_path, head, focal_alpha):
     config, corpus = assets
-    settings = dict(config["model"], head=head)
+    settings = dict(config["model"], head=head, focal_alpha=focal_alpha)
     if head.startswith("bart"):
         settings["name"] = str(Path(config["model"]["name"]).parent / "tiny_bart")
     if head == "bart_slots":
@@ -37,19 +38,21 @@ def test_gradients_fixed_decoder_and_checkpoint_roundtrip(assets, tmp_path, head
     builder = InputBuilder([model.tokenizer], head, config["input"])
     query = corpus.query(corpus.pairs[0])
     row = builder.build(query, "S", RuleRouter("lexical")(query))
-    batch = collate([row, row], model.tokenizer)
+    batch = collate([row, row, row], model.tokenizer)
     assert batch["event1_mask"].sum() > 0 and batch["event2_mask"].sum() > 0
     model.eval()
-    labels = torch.tensor([0, 1])
+    labels = torch.tensor([0, 1, 2])
     first = model(batch, labels)
-    second = model(batch, torch.tensor([2, 0]))
+    second = model(batch, torch.tensor([2, 0, 1]))
     assert torch.allclose(first["probabilities"], second["probabilities"])
     gold_prob = first["scores"].softmax(-1).gather(-1, labels[:, None])
-    expected = (-(1 - gold_prob).square() * gold_prob.log()).mean()
+    target_weights = torch.tensor(focal_alpha or [1., 1., 1.])[labels, None]
+    expected = (-target_weights * (1 - gold_prob).square() * gold_prob.log()).mean()
     if head == "bart_slots":
-        roles = torch.tensor([[0, 0], [1, 2]])
-        slot_prob = first["detail"]["slot_token_probabilities"].gather(-1, roles.unsqueeze(-1))
-        expected = (-(1 - slot_prob).square() * slot_prob.log()).mean() + settings["slot_relation_weight"] * expected
+        roles = torch.tensor([[0, 0], [1, 2], [2, 1]])
+        slot_prob = first["detail"]["slot_token_probabilities"].gather(-1, roles.unsqueeze(-1)).squeeze(-1)
+        slot_loss = (-target_weights * (1 - slot_prob).square() * slot_prob.log()).mean()
+        expected = slot_loss + settings["slot_relation_weight"] * expected
     torch.testing.assert_close(first["loss"], expected)
     first["loss"].backward()
     assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.parameters())
@@ -63,6 +66,7 @@ def test_gradients_fixed_decoder_and_checkpoint_roundtrip(assets, tmp_path, head
     model.save(tmp_path / head)
     loaded = Expert.load(tmp_path / head).eval()
     assert torch.allclose(first["probabilities"], loaded(batch)["probabilities"], atol=1e-6)
+    torch.testing.assert_close(first["loss"], loaded(batch, labels)["loss"])
 
 
 def test_bart_combination_normalization_and_paper_decoding():

@@ -34,9 +34,10 @@ def binary_config(assets, directory):
 
 
 @pytest.mark.parametrize("head", ["bert_cls", "bert_mlm", "bart_relation", "bart_slots"])
-def test_binary_heads_gradients_label_invariance_and_roundtrip(assets, tmp_path, head):
+@pytest.mark.parametrize("focal_alpha", [None, [0.25, 0.75]])
+def test_binary_heads_gradients_label_invariance_and_roundtrip(assets, tmp_path, head, focal_alpha):
     config, corpus = assets
-    settings = dict(config["model"], head=head)
+    settings = dict(config["model"], head=head, focal_alpha=focal_alpha)
     if head.startswith("bart"):
         settings["name"] = str(Path(settings["name"]).parent / "tiny_bart")
     model = Expert.create(settings, "existence").eval()
@@ -57,7 +58,8 @@ def test_binary_heads_gradients_label_invariance_and_roundtrip(assets, tmp_path,
     assert result["probabilities"].shape == (2, 2)
     assert torch.allclose(result["probabilities"].sum(-1), torch.ones(2))
     gold_prob = result["probabilities"].gather(1, labels[:, None])
-    torch.testing.assert_close(result["loss"], (-(1 - gold_prob).square() * gold_prob.log()).mean())
+    target_weights = torch.tensor(focal_alpha or [1., 1.])[labels, None]
+    torch.testing.assert_close(result["loss"], (-target_weights * (1 - gold_prob).square() * gold_prob.log()).mean())
     assert torch.allclose(result["probabilities"], model(batch, 1 - labels)["probabilities"])
     if head == "bart_slots":
         combinations = result["detail"]["combination_scores"].softmax(-1)
@@ -68,6 +70,7 @@ def test_binary_heads_gradients_label_invariance_and_roundtrip(assets, tmp_path,
     assert read_json(tmp_path / "expert.json")["label_names"] == ["NONE", "CAUSAL"]
     loaded = Expert.load(tmp_path, "existence").eval()
     assert torch.allclose(result["probabilities"], loaded(batch)["probabilities"], atol=1e-6)
+    torch.testing.assert_close(result["loss"], loaded(batch, labels)["loss"])
     with pytest.raises(ValueError, match="Task mismatch"):
         Expert.load(tmp_path, "direction")
     meta = read_json(tmp_path / "expert.json")

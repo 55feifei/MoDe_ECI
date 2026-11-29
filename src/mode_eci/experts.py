@@ -25,7 +25,7 @@ def collate(rows, tokenizer):
 
 
 class Expert(nn.Module):
-    def __init__(self, backbone, tokenizer, head, temperature=1.0, slot_relation_weight=0.0, task="direction"):
+    def __init__(self, backbone, tokenizer, head, temperature=1.0, slot_relation_weight=0.0, task="direction", focal_alpha=None):
         super().__init__()
         self.backbone = backbone
         self.tokenizer = tokenizer
@@ -33,6 +33,8 @@ class Expert(nn.Module):
         self.temperature = temperature
         self.slot_relation_weight = slot_relation_weight
         self.task = get_task(task)
+        alpha = torch.tensor(focal_alpha, dtype=torch.float32) if focal_alpha is not None else None
+        self.register_buffer("focal_alpha", alpha, persistent=False)
         if self.task.name == "existence" and head == "bart_slots" and slot_relation_weight != 0:
             raise ValueError("Existence bart_slots requires slot_relation_weight=0")
         self.relation_ids = tokenizer.convert_tokens_to_ids(list(self.task.relation_tokens))
@@ -59,10 +61,12 @@ class Expert(nn.Module):
         if settings["gradient_checkpointing"]:
             backbone.gradient_checkpointing_enable()
             backbone.config.use_cache = False
-        return cls(backbone, tokenizer, head, settings["temperature"], settings["slot_relation_weight"], task)
+        return cls(backbone, tokenizer, head, settings["temperature"], settings["slot_relation_weight"], task,
+                   focal_alpha=settings.get("focal_alpha"))
 
     def forward(self, batch, labels=None):
         inputs = {k: v for k, v in batch.items() if k in self.tokenizer.model_input_names}
+        target_weights = self.focal_alpha[labels] if labels is not None and self.focal_alpha is not None else None
         slot_loss = None
         if self.head == "bert_mlm":
             logits = self.backbone(**inputs).logits
@@ -94,10 +98,11 @@ class Expert(nn.Module):
                     # 两种方向是潜在状态，gold 仅监督两者的总概率。
                     scores = torch.stack((scores[:, 0], scores[:, 1:].logsumexp(-1)), dim=-1)
                 elif labels is not None:
-                    slot_loss = focal_loss(log_probs, pairs[labels])
+                    slot_weights = target_weights[:, None] if target_weights is not None else None
+                    slot_loss = focal_loss(log_probs, pairs[labels], slot_weights)
         loss = None
         if labels is not None:
-            relation_loss = focal_loss(scores.log_softmax(-1), labels)
+            relation_loss = focal_loss(scores.log_softmax(-1), labels, target_weights)
             loss = relation_loss if slot_loss is None else slot_loss + self.slot_relation_weight * relation_loss
         return {"probabilities": (scores / self.temperature).softmax(-1), "scores": scores, "loss": loss, "detail": detail}
 
@@ -107,9 +112,12 @@ class Expert(nn.Module):
         self.tokenizer.save_pretrained(directory / "tokenizer")
         if self.head == "bert_cls":
             torch.save(self.classifier.state_dict(), directory / "classifier.pt")
-        write_json(directory / "expert.json", {**self.task.metadata(), "head": self.head, "temperature": self.temperature,
-                                              "slot_relation_weight": self.slot_relation_weight,
-                                              "relation_ids": self.relation_ids, "checkpoint_fingerprint": checkpoint_fingerprint(directory)})
+        metadata = {**self.task.metadata(), "head": self.head, "temperature": self.temperature,
+                    "slot_relation_weight": self.slot_relation_weight, "relation_ids": self.relation_ids,
+                    "checkpoint_fingerprint": checkpoint_fingerprint(directory)}
+        if self.focal_alpha is not None:
+            metadata["focal_alpha"] = self.focal_alpha.tolist()
+        write_json(directory / "expert.json", metadata)
 
     @classmethod
     def load(cls, directory, task=None):
@@ -122,7 +130,7 @@ class Expert(nn.Module):
         tokenizer = AutoTokenizer.from_pretrained(directory / "tokenizer")
         loader = AutoModelForMaskedLM if meta["head"] == "bert_mlm" else (AutoModel if meta["head"] == "bert_cls" else AutoModelForSeq2SeqLM)
         model = cls(loader.from_pretrained(directory / "backbone"), tokenizer, meta["head"],
-                    meta["temperature"], meta["slot_relation_weight"], specification)
+                    meta["temperature"], meta["slot_relation_weight"], specification, focal_alpha=meta.get("focal_alpha"))
         if model.relation_ids != meta["relation_ids"]:
             raise ValueError("Relation token mapping changed")
         if meta["head"] == "bert_cls":

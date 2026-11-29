@@ -25,6 +25,8 @@ def main():
     parser.add_argument("--warmup", action="store_true")
     parser.add_argument("--demo-pretraining", action="store_true")
     parser.add_argument("--learning-rate", type=float)
+    parser.add_argument("--focal-alpha", nargs="+", type=float,
+                        help="Weights for expert and gate focal losses in task label order (NONE first)")
     parser.add_argument("--teacher-temperature", type=float)
     parser.add_argument("--teacher-weight", type=float)
     args = parser.parse_args()
@@ -46,6 +48,15 @@ def main():
         config["model"]["warmup"] = True
     if args.demo_pretraining:
         config["model"]["demo_pretraining"] = True
+    if args.focal_alpha is not None:
+        from mode_eci.io import validate_config
+
+        for section in ("model", "gate"):
+            config[section]["focal_alpha"] = args.focal_alpha.copy()
+        try:
+            validate_config(config)
+        except ValueError as error:
+            parser.error(str(error))
     definition = copy.deepcopy(config)
     # 同一方法的不同种子仍用同一 experiment_id，输出由 seed 子目录隔离。
     definition.pop("seed")

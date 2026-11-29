@@ -43,7 +43,9 @@ def gate_loss(logits, probabilities, labels, mask, settings):
     weights = masked_weights(logits, mask, settings["temperature"])
     fused = (weights[:, :, None] * probabilities).sum(1)
     log_probs = fused.clamp(min=torch.finfo(fused.dtype).tiny, max=1.0).log()
-    mix_loss = focal_loss(log_probs, labels)
+    alpha = settings.get("focal_alpha")
+    target_weights = log_probs.new_tensor(alpha)[labels] if alpha is not None else None
+    mix_loss = focal_loss(log_probs, labels, target_weights)
     targets, covered = teacher_targets(probabilities, labels, mask, settings["teacher_temperature"])
     log_weights = (logits / settings["temperature"]).masked_fill(~mask, -torch.inf).log_softmax(-1)
     log_weights = log_weights.masked_fill(~mask, 0)

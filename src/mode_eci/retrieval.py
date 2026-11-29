@@ -53,6 +53,30 @@ def read_reviews(path):
     return statuses
 
 
+def _cuda_device(encoder, settings):
+    device = str(settings.get("device", "cpu"))
+    return device if device.split(":", 1)[0] == "cuda" and not encoder.test_only else None
+
+
+def _mention_similarities(records, mentions, vectors, device):
+    positions = {text: index for index, text in enumerate(mentions)}
+    pairs = [(positions[row["query"]["e1"]["text"]], positions[row["query"]["e2"]["text"]]) for row in records]
+    if device is None:
+        return [float(vectors[left] @ vectors[right]) for left, right in pairs]
+
+    import torch
+
+    embeddings = torch.as_tensor(vectors, device=device)
+    pairs = torch.as_tensor(pairs, device=device)
+    # 批量计算提及相似度，同时限制临时张量的显存占用。
+    similarities = []
+    for batch in pairs.split(2048):
+        left = embeddings[batch[:, 0]]
+        right = embeddings[batch[:, 1]]
+        similarities.append((left * right).sum(dim=1))
+    return torch.cat(similarities).tolist()
+
+
 class DemoIndex:
     def __init__(self, records, vectors, metadata):
         self.records = records
@@ -86,10 +110,10 @@ class DemoIndex:
             raise ValueError("No training pairs in demo index")
         vectors = encoder.encode([retrieval_text(r["query"]) for r in records])
         mentions = sorted({r["query"][event]["text"] for r in records for event in ("e1", "e2")})
-        mention_vectors = dict(zip(mentions, encoder.encode(mentions)))
-        for record in records:
-            query = record["query"]
-            record["event_similarity"] = float(mention_vectors[query["e1"]["text"]] @ mention_vectors[query["e2"]["text"]])
+        mention_vectors = encoder.encode(mentions)
+        similarities = _mention_similarities(records, mentions, mention_vectors, _cuda_device(encoder, settings))
+        for record, similarity in zip(records, similarities):
+            record["event_similarity"] = similarity
         metadata = {"train_documents": sorted(documents), "encoder": encoder.identity,
                     "settings": settings, "parser": router.parser_version, "rule_mode": router.mode,
                     "corpus": corpus.fingerprint, "test_only": test_only,
@@ -183,10 +207,19 @@ class DemoIndex:
 
     def retrieve_many(self, queries, features, encoder, settings, seed):
         vectors = encoder.encode([retrieval_text(q) for q in queries])
+        index_vectors = self.vectors
+        device = _cuda_device(encoder, settings)
+        if device is not None:
+            import torch
+
+            vectors = torch.as_tensor(vectors, device=device)
+            index_vectors = torch.as_tensor(index_vectors, device=device)
         rows = []
         # 分块点积避免建立 N_query × N_train 的完整相似度矩阵。
         for start in range(0, len(queries), 128):
-            scores = vectors[start:start + 128] @ self.vectors.T
+            scores = vectors[start:start + 128] @ index_vectors.T
+            if device is not None:
+                scores = scores.cpu().numpy()
             for offset, score in enumerate(scores):
                 index = start + offset
                 rows.append(self.retrieve(queries[index], features[index], score, settings, seed))

@@ -13,6 +13,7 @@ from mode_eci.losses import focal_loss, relation_focal_loss
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "configs/roberta_mlm_r2_evidence_direction_joint_focal.yaml"
+DCS_CONFIG = ROOT / "configs/roberta_mlm_r2_evidence_direction_joint_focal_dcs_threshold.yaml"
 
 
 @pytest.fixture
@@ -96,3 +97,18 @@ def test_generate_joint_focal_config(joint_config, tmp_path):
         assert joint_config[section]["existence_focal_weight"] == 0.5
         assert generated[section]["existence_focal_weight"] == 0.25
         assert generated[section]["focal_alpha"] == joint_config[section]["focal_alpha"] == [0.25, 0.75, 0.75]
+
+
+def test_dcs_config_enables_threshold_selection(joint_config):
+    config = load_config(DCS_CONFIG)
+    assert config["branches"] == ["D1", "D2", "D3", "D4", "C", "S"]
+    assert config["experiment_id"] != joint_config["experiment_id"]
+    assert config["existence_threshold"] == 0.5
+    assert config["model"] == joint_config["model"]
+
+
+@pytest.mark.parametrize("threshold", [-0.1, 1.1, float("nan"), True, "0.5"])
+def test_existence_threshold_rejects_invalid_configuration(joint_config, threshold):
+    joint_config["existence_threshold"] = threshold
+    with pytest.raises(ValueError, match="existence_threshold"):
+        validate_config(joint_config)

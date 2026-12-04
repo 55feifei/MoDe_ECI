@@ -79,6 +79,7 @@ def test_pretraining_initializes_specialists_and_full_oof_pipeline_reuses_stages
     fold_report = seed_report["folds"][experiment.fold]
     assert fold_report["intra"] == report["intra"] and fold_report["cross"] == report["cross"]
     for group in ("overall", "intra", "cross"):
+        assert seed_report["pooled"][group]["threshold_decoding"] == report[group]["threshold_decoding"]
         for metric in ("direction", "direction_fp_only"):
             score = report[group][metric]["f1"]
             assert summary["pooled_f1"][group][metric] == {"mean": score, "std": None}

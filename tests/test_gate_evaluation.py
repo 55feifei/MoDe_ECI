@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 import torch
 
-from mode_eci.evaluation import align_predictions, evaluate, prf
+from mode_eci import training
+from mode_eci.evaluation import align_predictions, decode_existence, evaluate, metrics, prf, validation_metrics
 from mode_eci.gate import gate_loss, masked_weights, teacher_targets
 from mode_eci.io import claim_run, load_config
 
@@ -70,6 +71,41 @@ def test_wrong_direction_counts_fp_and_fn_and_coverage_is_strict():
     assert prf([0], [0], True)["f1"] is None
     with pytest.raises(ValueError, match="missing"):
         align_predictions([{"pair_id": "q"}], [])
+
+
+def test_threshold_metrics_and_validation_use_the_same_labels():
+    labels = [1, 1, 1, 0]
+    probabilities = [[.45, .33, .22], [.49, .20, .31], [.51, .24, .25], [.50, .25, .25]]
+    assert decode_existence(probabilities, 0.5).tolist() == [1, 2, 0, 1]
+    report = metrics(labels, probabilities, existence_threshold=0.5)
+    assert report["existence"]["f1"] == report["direction"]["f1"] == 0.0
+    decoded = report["threshold_decoding"]
+    assert decoded["existence"]["f1"] == pytest.approx(2 / 3)
+    assert decoded["direction"]["f1"] == pytest.approx(1 / 3)
+    assert decoded["mean_f1"] == pytest.approx(0.5)
+
+    validation = validation_metrics(labels, probabilities, existence_threshold=0.5)
+    assert validation == {"selection_f1": decoded["mean_f1"], "existence_f1": decoded["existence"]["f1"],
+                          "direction_f1": decoded["direction"]["f1"], "existence_threshold": 0.5, "nll": report["nll"]}
+    assert metrics([0], probabilities[-1:], existence_threshold=0.5)["threshold_decoding"]["mean_f1"] is None
+    assert validation_metrics([0], probabilities[-1:], existence_threshold=0.5)["selection_f1"] == 0.0
+
+
+def test_training_breaks_joint_selection_ties_by_direction_then_nll(assets, tmp_path, monkeypatch):
+    settings = dict(assets[0]["training"], epochs=4, patience=2)
+    model = torch.nn.Linear(1, 1)
+    monkeypatch.setattr(training, "collate", lambda rows, tokenizer: {"input": torch.ones(len(rows), 1)})
+    validation = iter([
+        {"selection_f1": 0.5, "direction_f1": 0.2, "nll": 0.1},
+        {"selection_f1": 0.5, "direction_f1": 0.4, "nll": 1.0},
+        {"selection_f1": 0.5, "direction_f1": 0.4, "nll": 0.8},
+        {"selection_f1": 0.49, "direction_f1": 0.49, "nll": 0.1},
+    ])
+    saved = []
+    summary = training.fit(model, [{}], None, settings, 3407, tmp_path,
+                           lambda current, batch, examples: current(batch["input"]).square().mean(),
+                           lambda current: next(validation), lambda current: saved.append(current.bias.detach().clone()))
+    assert summary["best_epoch"] == 3 and len(saved) == 3
 
 
 def test_direction_f1_by_sentence_distance_and_reversal_policy():

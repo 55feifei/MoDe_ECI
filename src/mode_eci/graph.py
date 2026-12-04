@@ -120,7 +120,8 @@ def train_graph_expert(experiment, scope):
 
     def validate(current):
         output = predict_expert(current, validation, settings)
-        return validation_metrics([r["label"] for r in validation], [r["probabilities"] for r in output])
+        return validation_metrics([r["label"] for r in validation], [r["probabilities"] for r in output],
+                                  existence_threshold=experiment.config.get("existence_threshold"))
 
     fit(model, rows, model.tokenizer, settings, experiment.config["seed"], destination, loss_fn,
         validate, lambda current: current.save(destination / "checkpoint"))

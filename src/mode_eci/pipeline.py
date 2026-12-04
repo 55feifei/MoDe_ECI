@@ -12,7 +12,7 @@ import torch
 from transformers import AutoTokenizer
 
 from .data import Corpus
-from .evaluation import evaluate, validation_metrics
+from .evaluation import DEFAULT_EXISTENCE_THRESHOLD, evaluate, validation_metrics
 from .evidence import EvidenceSelector
 from .experts import Expert, collate
 from .features import RuleRouter, active_mask
@@ -272,7 +272,8 @@ class Experiment:
 
             def validate(current):
                 predictions = predict_expert(current, validation, self.config["training"])
-                return validation_metrics([r["label"] for r in validation], [r["probabilities"] for r in predictions], self.task)
+                return validation_metrics([r["label"] for r in validation], [r["probabilities"] for r in predictions],
+                                          self.task, existence_threshold=self.config.get("existence_threshold"))
 
             if not rows and demo_pretraining:
                 # 空分支没有可用监督，保留通用专家并显式记录，不能伪造微调样本。
@@ -466,7 +467,8 @@ class Experiment:
 
         def validate(current):
             fused, _ = self.gate_probabilities(current, validation)
-            return validation_metrics([r["label"] for r in validation], fused, self.task)
+            return validation_metrics([r["label"] for r in validation], fused, self.task,
+                                      existence_threshold=self.config.get("existence_threshold"))
 
         def parameter_groups(current):
             return [{"params": current.encoder.parameters(), "lr": settings["learning_rate"]},
@@ -535,14 +537,18 @@ class Experiment:
         if fusion == "learned":
             name += "_gate" + digest(self.gate_settings(objective))[:12]
         directory = self.root / "results" / name
-        claim_run(directory, {**self.task.metadata(), "split": split, "fusion": fusion, "objective": objective, "top_k": top_k,
-                              "drop": drop, "demo_variant": demo_variant, "seed": self.config["seed"],
-                              "fold": self.fold, "experiment_id": self.config["experiment_id"], "head": self.config["model"]["head"],
-                              "gate_settings": self.gate_settings(objective) if fusion == "learned" else None})
+        manifest = {**self.task.metadata(), "split": split, "fusion": fusion, "objective": objective, "top_k": top_k,
+                    "drop": drop, "demo_variant": demo_variant, "seed": self.config["seed"],
+                    "fold": self.fold, "experiment_id": self.config["experiment_id"], "head": self.config["model"]["head"],
+                    "gate_settings": self.gate_settings(objective) if fusion == "learned" else None}
+        if self.task.name == "direction":
+            manifest["existence_threshold"] = self.config.get("existence_threshold", DEFAULT_EXISTENCE_THRESHOLD)
+        claim_run(directory, manifest)
         write_jsonl(directory / "predictions.jsonl", predictions)
         write_jsonl(directory / "error_cases.jsonl", [dict(row, gold=self.task.label(self.corpus.by_id[row["pair_id"]]["label"]))
                                                      for row in predictions if row["label"] != self.task.label(self.corpus.by_id[row["pair_id"]]["label"])])
-        report = evaluate(self.corpus.pairs_for(documents), predictions, self.task)
+        report = evaluate(self.corpus.pairs_for(documents), predictions, self.task,
+                          existence_threshold=manifest.get("existence_threshold"))
         if "c_context" in report["input_diagnostics"]:
             path = self.root / "final" / "predictions" / f"{split}_{demo_variant}" / "complete.json"
             report["input_diagnostics"]["c_context"]["preprocessing"] = read_json(path).get("c_preprocessing")

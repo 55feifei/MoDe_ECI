@@ -9,6 +9,9 @@ from .data import LABELS
 from .tasks import get_task, records_task
 
 
+DEFAULT_EXISTENCE_THRESHOLD = 0.5
+
+
 def prf(gold, predicted, directional=False, *, reverse_as_fp_only=False):
     """可选方向口径下，反向仍计 FP，只有预测为 NONE 的正例计 FN。"""
     gold, predicted = np.asarray(gold), np.asarray(predicted)
@@ -26,9 +29,27 @@ def prf(gold, predicted, directional=False, *, reverse_as_fp_only=False):
             "precision": precision, "recall": recall, "f1": f1, "defined": defined}
 
 
-def validation_metrics(gold, probabilities, task="direction"):
+def decode_existence(probabilities, threshold):
+    """合并因果概率判有无，再取概率较高的方向。"""
+    if not 0 <= threshold <= 1:
+        raise ValueError("Existence threshold must be in [0, 1]")
+    probabilities = np.asarray(probabilities, dtype=float)
+    if probabilities.shape[-1] == 2:
+        return (probabilities[..., 1] >= threshold).astype(int)
+    causal = probabilities[..., 1:]
+    return np.where(causal.sum(-1) >= threshold, causal.argmax(-1) + 1, 0)
+
+
+def validation_metrics(gold, probabilities, task="direction", *, existence_threshold=None):
     task = get_task(task)
-    result = metrics([task.label(label) for label in gold], probabilities, task=task)
+    result = metrics([task.label(label) for label in gold], probabilities, task=task,
+                     existence_threshold=existence_threshold)
+    if existence_threshold is not None:
+        decoded = result["threshold_decoding"]
+        return {"selection_f1": decoded["mean_f1"] or 0.0,
+                "existence_f1": decoded["existence"]["f1"] or 0.0,
+                "direction_f1": decoded["direction"]["f1"] or 0.0,
+                "existence_threshold": existence_threshold, "nll": result["nll"]}
     primary = result[task.name]["f1"]
     return {"selection_f1": primary if primary is not None else 0.0,
             f"{task.name}_f1": primary if primary is not None else 0.0, "nll": result["nll"]}
@@ -47,7 +68,7 @@ def reliability(probabilities, outcomes, bins=10):
     return {"ece": ece, "bins": rows}
 
 
-def metrics(gold, probabilities, labels=None, task="direction"):
+def metrics(gold, probabilities, labels=None, task="direction", *, existence_threshold=None):
     task = get_task(task)
     gold, probabilities = np.asarray(gold, dtype=int), np.asarray(probabilities, dtype=float)
     if probabilities.shape != (len(gold), task.num_labels) or not np.isfinite(probabilities).all() or np.any(probabilities < 0):
@@ -61,6 +82,15 @@ def metrics(gold, probabilities, labels=None, task="direction"):
     if task.name == "direction":
         result.update(direction=prf(gold, labels, directional=True),
                       direction_fp_only=prf(gold, labels, directional=True, reverse_as_fp_only=True))
+    if existence_threshold is not None:
+        if task.name != "direction":
+            raise ValueError("Threshold direction metrics require task: direction")
+        decoded = decode_existence(probabilities, existence_threshold)
+        existence = prf(gold, decoded)
+        direction = prf(gold, decoded, directional=True)
+        mean_f1 = (existence["f1"] + direction["f1"]) / 2 if existence["defined"] else None
+        result["threshold_decoding"] = {"threshold": existence_threshold, "existence": existence,
+                                        "direction": direction, "mean_f1": mean_f1}
     if not len(gold):
         if task.name == "existence":
             result.update(nll=None, brier=None, existence_average_precision=None, class_reliability={})
@@ -84,7 +114,7 @@ def align_predictions(pairs, predictions, task=None):
     return [by_id[p["pair_id"]] for p in pairs]
 
 
-def evaluate(pairs, predictions, task=None):
+def evaluate(pairs, predictions, task=None, *, existence_threshold=None):
     task = records_task(predictions, task)
     predictions = align_predictions(pairs, predictions, task)
     gold = np.array([task.label(p["label"]) for p in pairs], dtype=int)
@@ -98,7 +128,8 @@ def evaluate(pairs, predictions, task=None):
         for name in ("overall", feature["demo_cell"], "intra" if feature["sentence_distance"] == 0 else "cross",
                      f"distance_{feature['distance_bucket']}", f"label_{task.labels[gold[index]]}"):
             groups[name].append(index)
-    report = {name: metrics(gold[indices], probabilities[indices], labels[indices], task) for name, indices in groups.items()}
+    report = {name: metrics(gold[indices], probabilities[indices], labels[indices], task,
+                            existence_threshold=existence_threshold) for name, indices in groups.items()}
     report.update(task.metadata())
     report["test_only"] = any(p["test_only"] for p in predictions)
     report["coverage"] = 1.0

@@ -95,6 +95,8 @@ artifacts/<experiment_id>/seed_<seed>/fold_<fold>/
 
 评测按全部（`overall`）、句内（`intra`）和跨句（`cross`）分别统计 F1。`direction` 对两个因果类做 micro P/R/F1，方向反转同时计 1 个 FP 和 1 个 FN。`direction_fp_only` 中方向反转只计 1 个 FP，只有预测成 `NONE` 的正例计 FN。`existence` 将两个因果方向合并为同一个正类。无正例子集 F1 为 `null`。跨种子汇总在 `pooled_f1` 中给出两个方向口径的均值和标准差。概率诊断含 NLL、三类 Brier、存在性 AP 和可靠性分箱。日志保存原始关系 logits 或槽位概率、组合分数、实际输入、裁剪、示例和权重。
 
+方向任务的 `predict` 在各组报告的 `threshold_decoding` 中记录求和阈值、存在性与严格方向的 P/R/F1，以及两项 F1 的均值 `mean_f1`。`summarize` 依据各折记录的阈值计算同口径的合并结果。`configs/roberta_mlm_r2_evidence_direction_joint_focal_dcs_threshold.yaml` 使用 D1–D4、C、S，并通过 `existence_threshold: 0.5` 以相同规则解码 dev，按两项 F1 的均值选最佳轮次。均值相同时依次比较严格方向 F1（越高越好）和三分类 NLL（越低越好）。省略阈值的配置使用三类 argmax 方向 F1 选模，预测报告的求和阈值默认 0.5。
+
 ## 可选实验边界
 
 已提供 BART large、独立温度校准、原论文判决和单轮预测图。共享 backbone、自由解释生成、自然词组 verbalizer、多轮图更新、GNN 编码和额外主题外划分仍是后续研究项，不参与默认主线。

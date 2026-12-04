@@ -6,7 +6,7 @@ import copy
 import numpy as np
 
 from .data import Corpus
-from .evaluation import bootstrap, evaluate
+from .evaluation import DEFAULT_EXISTENCE_THRESHOLD, bootstrap, evaluate
 from .io import read_json, read_jsonl, write_json, write_jsonl
 from .tasks import get_task, records_task
 
@@ -55,6 +55,8 @@ def summarize_files(config, paths, output):
             raise ValueError("Formal pooled summary requires test predictions")
         current = {k: manifest[k] for k in ("experiment_id", "head", "fusion", "objective", "demo_variant", "top_k", "drop", "gate_settings")}
         current.update(task.metadata())
+        if task.name == "direction":
+            current["existence_threshold"] = manifest.get("existence_threshold", DEFAULT_EXISTENCE_THRESHOLD)
         if definition is not None and current != definition:
             raise ValueError("Cannot pool different experimental systems")
         definition = current
@@ -64,15 +66,17 @@ def summarize_files(config, paths, output):
         by_seed.setdefault(seed, []).extend(rows)
         ids = {r["pair_id"] for r in rows}
         pairs = [p for p in corpus.pairs if p["pair_id"] in ids]
-        report = evaluate(pairs, rows, task)
+        report = evaluate(pairs, rows, task, existence_threshold=current.get("existence_threshold"))
         reports.setdefault(seed, {})[manifest["fold"]] = {
             **report["overall"], "intra": report["intra"], "cross": report["cross"]}
     result = {**task.metadata(), "definition": definition, "seeds": {}}
     pairs = [p for p in corpus.pairs if p["pair_id"] in expected]
+    threshold = None if definition is None else definition.get("existence_threshold")
     for seed, rows in by_seed.items():
         if len(rows) != len(expected) or {r["pair_id"] for r in rows} != expected:
             raise ValueError("Each seed must contain exactly one prediction for every non-development test pair")
-        result["seeds"][seed] = {"pooled": evaluate(pairs, rows, task), "folds": reports[seed]}
+        result["seeds"][seed] = {"pooled": evaluate(pairs, rows, task, existence_threshold=threshold),
+                                 "folds": reports[seed]}
         write_jsonl(Path(output).parent / f"pooled_seed_{seed}.jsonl", rows)
     pooled_f1 = {group: {} for group in ("overall", "intra", "cross")}
     for group, metrics in pooled_f1.items():

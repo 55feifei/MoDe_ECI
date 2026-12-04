@@ -8,7 +8,7 @@ import torch
 from torch.nn import functional as F
 
 from .data import Corpus
-from .evaluation import evaluate
+from .evaluation import decode_existence, evaluate
 from .experts import paper_decode
 from .io import digest, read_json, read_jsonl, write_json, write_jsonl
 from .tasks import get_task, records_task
@@ -93,9 +93,10 @@ def decode_file(config, path, output, mode, threshold, branch=None):
         raise ValueError("Paper direction decoding is unavailable for existence models")
     if mode not in ("paper", "existence"):
         raise ValueError(f"Unknown decoding mode: {mode}")
-    if mode == "existence" and not 0 <= threshold <= 1:
-        raise ValueError("Existence threshold must be in [0, 1]")
-    for row in predictions:
+    if mode == "existence":
+        probabilities = np.asarray([row["probabilities"] for row in predictions]).reshape(-1, task.num_labels)
+        decoded = decode_existence(probabilities, threshold)
+    for index, row in enumerate(predictions):
         if mode == "paper":
             selected = row["features"]["demo_cell"] if branch == "D" else branch
             expert = row["experts"][selected]
@@ -104,11 +105,7 @@ def decode_file(config, path, output, mode, threshold, branch=None):
             row["probabilities"] = expert["probabilities"]
             row["weights"] = [float(b == selected) for b in row["branches"]]
         else:
-            q = row["probabilities"]
-            if task.name == "existence":
-                row["label"] = int(q[1] >= threshold)
-            else:
-                row["label"] = (1 if q[1] >= q[2] else 2) if q[1] + q[2] >= threshold else 0
+            row["label"] = int(decoded[index])
         row["decision"] = {"mode": mode, "threshold": threshold, "branch": branch}
     ids = {r["pair_id"] for r in predictions}
     pairs = [p for p in corpus.pairs if p["pair_id"] in ids]

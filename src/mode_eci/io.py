@@ -113,6 +113,12 @@ def load_config(path):
 def validate_config(config):
     """仅在配置边界检查会改变实验定义的选项。"""
     task = get_task(config.get("task", "direction"))
+    if "existence_threshold" in config:
+        threshold = config["existence_threshold"]
+        if task.name != "direction":
+            raise ValueError("existence_threshold requires task: direction")
+        if type(threshold) not in (int, float) or not 0 <= threshold <= 1:
+            raise ValueError("existence_threshold must be a number in [0, 1]")
     for section in ("model", "gate"):
         settings = config[section]
         alpha = settings.get("focal_alpha")

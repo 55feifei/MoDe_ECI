@@ -1,14 +1,13 @@
 """从查询原文为 C 专家选择事件证据。"""
 
 from dataclasses import dataclass
-from itertools import chain, groupby
+from itertools import chain
 
 import numpy as np
 
 from .features import contains_event_phrase
 
 EVIDENCE_THRESHOLD = 0.33
-CLAUSE_DEPS = {"acl", "advcl", "ccomp", "csubj", "csubjpass", "parataxis", "relcl", "xcomp"}
 
 
 @dataclass(frozen=True)
@@ -35,37 +34,17 @@ class EvidencePlan:
     fallback: str | None
 
 
-def _clause_head(token):
-    return (token.dep_ == "ROOT" or token.dep_ in CLAUSE_DEPS
-            or (token.dep_ == "conj" and token.pos_ in {"VERB", "AUX"}))
-
-
-def target_clause(doc, event_positions, sentence_length):
-    if len(doc) != sentence_length or not doc.has_annotation("DEP", require_complete=True):
-        return frozenset(range(sentence_length))
-    heads = set()
-    for position in event_positions:
-        token = doc[position]
-        head = next((ancestor for ancestor in chain((token,), token.ancestors) if _clause_head(ancestor)), None)
-        if head is None:
-            return frozenset(range(sentence_length))
-        heads.add(head.i)
-    kept = set(event_positions)
-    pending = [doc[i] for i in heads]
-    while pending:
-        token = pending.pop()
-        kept.add(token.i)
-        pending.extend(child for child in token.children if not _clause_head(child))
-    return frozenset(kept)
-
-
 class EvidenceSelector:
-    def __init__(self, parse, encoder):
-        self.parse = parse
+    def __init__(self, encoder):
         self.encoder = encoder
-        self.clauses = {}
-        self.fragments = {}
+        self.sentence_texts = {}
         self.vectors = {}
+
+    def _sentence_text(self, query, sentence):
+        key = (query["doc_id"], sentence["id"])
+        if key not in self.sentence_texts:
+            self.sentence_texts[key] = " ".join(sentence["tokens"])
+        return self.sentence_texts[key]
 
     def _anchors(self, query):
         sentences = {sentence["id"]: sentence for sentence in query["sentences"]}
@@ -73,35 +52,21 @@ class EvidenceSelector:
         for event in (query["e1"], query["e2"]):
             sid = event["sentence_id"]
             sentence = sentences[sid]
-            span = frozenset(event["token_ids"])
-            key = (query["doc_id"], sid, span)
-            if key not in self.clauses:
-                positions = [i for i, tid in enumerate(sentence["token_ids"]) if tid in span]
-                if not span or len(positions) != len(span):
-                    raise ValueError(f"Missing target event tokens in {query['pair_id']}")
-                self.clauses[key] = target_clause(self.parse(query, sentence), positions, len(sentence["tokens"]))
-            clause = self.clauses[key]
-            targets[sid] = targets.get(sid, frozenset()) | clause
-            clause_text = " ".join(sentence["tokens"][i] for i in sorted(clause))
-            anchors.append(f"{event['text']} . {clause_text}")
+            span = set(event["token_ids"])
+            if not span or not span.issubset(sentence["token_ids"]):
+                raise ValueError(f"Missing target event tokens in {query['pair_id']}")
+            if sid not in targets:
+                targets[sid] = frozenset(range(len(sentence["tokens"])))
+            anchors.append(f"{event['text']} . {self._sentence_text(query, sentence)}")
         return targets, anchors
 
-    def _fragments(self, query, targets):
+    def _candidate_sentences(self, query, targets):
         for sentence in query["sentences"]:
-            sid = sentence["id"]
-            excluded = targets.get(sid)
-            key = (query["doc_id"], sid, excluded)
-            if key not in self.fragments:
-                tokens = sentence["tokens"]
-                positions = tuple(i for i in range(len(tokens)) if excluded is None or i not in excluded)
-                # 省略片段的两侧分别匹配，避免拼接后产生原文没有的完整短语。
-                parts = [tuple(tokens[i] for _, i in part) for _, part in
-                         groupby(enumerate(positions), key=lambda pair: pair[1] - pair[0])]
-                text = " ... ".join(" ".join(part) for part in parts)
-                self.fragments[key] = positions, parts, text
-            positions, parts, text = self.fragments[key]
+            if sentence["id"] in targets:
+                continue
+            text = self._sentence_text(query, sentence)
             if text.strip():
-                yield sid, positions, parts, text
+                yield sentence, text
 
     @staticmethod
     def _fallback(query, targets):
@@ -120,18 +85,19 @@ class EvidenceSelector:
 
     def _plan(self, query):
         targets, anchors = self._anchors(query)
-        fragments = list(self._fragments(query, targets))
+        candidates = list(self._candidate_sentences(query, targets))
         ranked = []
-        if fragments:
+        if candidates:
             anchor_vectors = np.stack([self.vectors[text] for text in anchors])
-            sentence_vectors = np.stack([self.vectors[text] for _, _, _, text in fragments])
+            sentence_vectors = np.stack([self.vectors[text] for _, text in candidates])
             similarity = np.clip(sentence_vectors @ anchor_vectors.T, -1, 1).astype(float)
             phrases = [query[event]["text"] for event in ("e1", "e2")]
-            for (sid, positions, parts, _), cosines in zip(fragments, similarity):
-                event_scores = tuple(0.85 * float(cosine) + 0.15 * any(contains_event_phrase(part, phrase) for part in parts)
+            for (sentence, _), cosines in zip(candidates, similarity):
+                tokens = sentence["tokens"]
+                event_scores = tuple(0.85 * float(cosine) + 0.15 * contains_event_phrase(tokens, phrase)
                                      for cosine, phrase in zip(cosines, phrases))
                 if max(event_scores) >= EVIDENCE_THRESHOLD:
-                    ranked.append(EvidenceSentence(sid, positions, event_scores))
+                    ranked.append(EvidenceSentence(sentence["id"], tuple(range(len(tokens))), event_scores))
         if not ranked:
             return self._fallback(query, targets)
         ranked.sort(key=lambda item: -item.score)
@@ -142,7 +108,7 @@ class EvidenceSelector:
         pending = {}
         for query in queries:
             targets, anchors = self._anchors(query)
-            for text in chain(anchors, (text for _, _, _, text in self._fragments(query, targets))):
+            for text in chain(anchors, (text for _, text in self._candidate_sentences(query, targets))):
                 if text not in self.vectors:
                     pending[text] = None
         if pending:

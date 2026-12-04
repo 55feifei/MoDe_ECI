@@ -1,4 +1,4 @@
-experiment_id: v4_bart_slots_dall_split3407_existence_v1_e15_p5_focal2
+experiment_id: v4_bart_slots_dall_split3407_existence_v1_e15_p5_focal2_shared_task
 task: existence
 seed: 3407
 test_only: false

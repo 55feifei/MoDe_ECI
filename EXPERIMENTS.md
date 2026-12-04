@@ -6,6 +6,8 @@
 
 方向任务的专家输出顺序为 `[NONE, E1_TO_E2, E2_TO_E1]`，存在性任务为 `[NONE, CAUSAL]`。
 
+两种任务的 prompt 首行均为 `Task: Identify the causal relation between E1 and E2.`，后接换行。
+
 专家训练对真实类别概率 `p_t` 计算 Focal Loss `-α_t * (1 - p_t)^2 * log(p_t)`，按预测目标取平均。`model.focal_alpha` 按任务标签顺序指定各类 α，缺省时各类 α 都是 1。`bert_mlm` 在查询 MASK 位置对任务的关系 token 归一化。`bert_cls` 对两个事件正文的 hidden states 分别取均值，拼接后经 MLP 分类，支持不连续和重叠 span。
 
 `bart_relation` 对固定单槽位预测关系 token。`bart_slots` 使用固定 decoder 模板 `In this context, <SLOT> causes <SLOT>.`，手工按 BART 约定右移。不同 gold 使用完全相同的 decoder 输入。
@@ -32,16 +34,18 @@ R3 的结构路从正标签全池召回跨主题候选，与语义路合并后�
 
 `rules.partition: repeated_mention` 用全文句序与事件短语复现划分 D 专家。同句进入 D1。跨句且任一事件短语在另一事件的目标句复现，进入 D2。其余事件对按句距 1–3 和 ≥4 分别进入 D3 与 D4。复现按连续完整词匹配并忽略大小写。训练查询和同库 demo 用同一条规则。默认分库为 `connective`，原来的 `rules.mode` 继续控制线索和句法特征。
 
-`input.c_context: evidence` 先保留包含目标事件的分句，再扫描全文。候选句对任一事件的 `0.85 × MPNet 余弦 + 0.15 × 完整短语匹配` 达到 0.33 即入围。按两端得分的 `0.6 × 较高分 + 0.4 × 较低分` 排序，优先为尚未覆盖的事件选句。无入围句时，跨句查询补充目标之间的句子，同句查询补充最近的邻句。证据按原文顺序输入 C。目标分句优先占用输入预算，其余位置装入能放下的证据。默认模式 `window` 使用原上下文裁剪。
+`input.c_context: evidence` 按 ESC 原始句界保留目标整句。同句事件对保留一句，跨句事件对保留两句。每个事件的检索锚点由事件文本和所在整句组成。对其余原文句子，任一事件的 `0.85 × MPNet 余弦 + 0.15 × 完整短语匹配` 达到 0.33 即入围。按两端得分的 `0.6 × 较高分 + 0.4 × 较低分` 排序，优先为尚未覆盖的事件选句。无入围句时，跨句查询补充目标之间的句子，同句查询补充最近的邻句。
 
-`audit-rules` 输出完整外层训练集每库的原始三类计数。C 的 `coverage.context_evidence` 记录入围句、两端得分、实际保留与超预算的句子及回退方式。结果的 `input_diagnostics.c_context` 汇总 token 数、回退频率和输入预处理计时。计时包括选择与打包，记录本批新编码文本数，供区分是否命中 MPNet 向量缓存。
+目标整句优先占用输入预算，剩余预算用于额外证据。目标整句超出预算时才裁剪，优先保留两个事件的全部标记 token。保留的目标句和证据句按原文顺序输入 C。默认模式 `window` 使用原上下文裁剪。
+
+`audit-rules` 输出完整外层训练集每库的原始三类计数。C 的 `coverage.context_evidence` 记录入围句、两端得分、实际保留与超预算的句子及回退方式，并通过 `target_clauses_truncated` 记录目标句是否因超预算而裁剪。结果的 `input_diagnostics.c_context` 汇总 token 数、回退频率和输入预处理计时。计时包括选择与打包，记录本批新编码文本数，供区分是否命中 MPNet 向量缓存。
 
 使用 `configs/roberta_mlm_r2_evidence_direction.yaml` 和 `configs/roberta_mlm_r2_evidence_existence.yaml` 运行正式对照。四组共享划分与训练设置，分别运行旧基线、仅 D 分库、仅 C 证据和两项同时启用。每组使用独立实验 ID。
 
 ```bash
 python -m mode_eci --config configs/roberta_mlm_r2_evidence_direction.yaml --fold 0 audit-rules
-python scripts/run_evidence_comparison.py --config configs/roberta_mlm_r2_evidence_direction.yaml --seed 3407 --fold 0 --stage development --output runs/d_c_direction_3407
-python scripts/run_evidence_comparison.py --config configs/roberta_mlm_r2_evidence_existence.yaml --seed 3407 --fold 0 --stage development --output runs/d_c_existence_3407
+python scripts/run_evidence_comparison.py --config configs/roberta_mlm_r2_evidence_direction.yaml --seed 3407 --fold 0 --stage development --output runs/d_c_direction_full_sentence_3407
+python scripts/run_evidence_comparison.py --config configs/roberta_mlm_r2_evidence_existence.yaml --seed 3407 --fold 0 --stage development --output runs/d_c_existence_full_sentence_3407
 ```
 
 每个任务的 `dev.json` 汇总 D、C、等权和 G3 的 F1、存在性 AP、句距 ≥4 的召回率及文档级配对 F1 差值区间。开发完成并冻结定义后，使用相同的参数和输出目录运行 `--stage test`。测试阶段读取已训练权重。`scripts/create_config.py` 的 `--partition` 和 `--c-context` 可独立设置分库与证据模式。

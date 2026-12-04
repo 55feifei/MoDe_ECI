@@ -133,6 +133,7 @@ def pack_evidence(query, plan, fits):
         "fallback": plan.fallback,
         "retained_evidence_ids": [s["id"] for s in query["sentences"] if s["id"] in chosen_ids],
         "budget_skipped_ids": [c.sentence_id for c in skipped],
+        # 沿用旧字段名记录目标整句的超预算裁剪。
         "target_clauses_truncated": targets_truncated,
     }
     return body, coverage
@@ -177,8 +178,6 @@ class InputBuilder:
     def build(self, query, branch, features, demos=(), graph_text="", demo_labels=None, *, evidence=None):
         tokenizer = self.tokenizers[0]
         instruction = "Task: Identify the causal relation between E1 and E2.\n"
-        if self.task.name == "existence":
-            instruction = "Task: Determine whether a causal relation exists between E1 and E2, regardless of direction.\n"
         demo_sections, demo_coverage = [], []
         for i, record in enumerate(demos):
             label = None if demo_labels is None else demo_labels[i]

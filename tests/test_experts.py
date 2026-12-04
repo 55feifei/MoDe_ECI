@@ -38,6 +38,7 @@ def test_gradients_fixed_decoder_and_checkpoint_roundtrip(assets, tmp_path, head
     builder = InputBuilder([model.tokenizer], head, config["input"])
     query = corpus.query(corpus.pairs[0])
     row = builder.build(query, "S", RuleRouter("lexical")(query))
+    assert row["text"].startswith("Task: Identify the causal relation between E1 and E2.\n")
     batch = collate([row, row, row], model.tokenizer)
     assert batch["event1_mask"].sum() > 0 and batch["event2_mask"].sum() > 0
     model.eval()

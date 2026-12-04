@@ -85,7 +85,7 @@ class Experiment:
         self.router = RuleRouter(rules["mode"], rules["spacy_model"], partition=rules.get("partition", "connective"))
         evidence_settings = {}
         if "C" in config["branches"] and config["input"].get("c_context") == "evidence":
-            self.router.load_parser()
+            # 记录由规则加载的解析器版本。
             evidence_settings["context_parser"] = self.router.parser_version
         # 门控目标可在同一组冻结专家上比较。各门控另有完整配置清单。
         expert_config = {key: value for key, value in config.items() if key != "gate"}
@@ -192,7 +192,7 @@ class Experiment:
         plans = self.retrieval_plans(context, documents) if branch.startswith("D") else {}
         if branch == "C" and self.config["input"].get("c_context") == "evidence":
             if self.evidence_selector is None:
-                self.evidence_selector = EvidenceSelector(self.router.parse, self.get_encoder())
+                self.evidence_selector = EvidenceSelector(self.get_encoder())
             queries = [self.corpus.query(pair) for pair in pairs]
             evidence_plans = self.evidence_selector.plans(queries)
         else:

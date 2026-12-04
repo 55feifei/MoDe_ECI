@@ -47,6 +47,7 @@ def test_binary_heads_gradients_label_invariance_and_roundtrip(assets, tmp_path,
     feature = RuleRouter("lexical")(query)
     demo = {"pair_id": pair["pair_id"], "query": query, "label": 1}
     row = builder.build(query, "D1", feature, [demo])
+    assert row["text"].startswith("Task: Identify the causal relation between E1 and E2.\n")
     reverse = builder.build(query, "D1", feature, [dict(demo, label=2)])
     assert row == reverse
     assert "[REL_12]" not in row["text"] and "[REL_21]" not in row["text"]

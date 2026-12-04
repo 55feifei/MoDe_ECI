@@ -1,4 +1,4 @@
-experiment_id: v4_roberta_mlm_r2_direction_split3407_9ee112c8
+experiment_id: v4_roberta_mlm_r2_direction_split3407_9ee112c8_full_sentence_c
 task: direction
 seed: 3407
 test_only: false

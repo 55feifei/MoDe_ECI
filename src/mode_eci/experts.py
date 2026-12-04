@@ -7,7 +7,7 @@ from torch import nn
 from transformers import AutoModel, AutoModelForMaskedLM, AutoModelForSeq2SeqLM, AutoTokenizer
 
 from .io import checkpoint_fingerprint, read_json, write_json
-from .losses import focal_loss
+from .losses import focal_loss, relation_focal_loss
 from .prompts import register_tokens
 from .tasks import get_task
 
@@ -25,7 +25,8 @@ def collate(rows, tokenizer):
 
 
 class Expert(nn.Module):
-    def __init__(self, backbone, tokenizer, head, temperature=1.0, slot_relation_weight=0.0, task="direction", focal_alpha=None):
+    def __init__(self, backbone, tokenizer, head, temperature=1.0, slot_relation_weight=0.0, task="direction",
+                 focal_alpha=None, existence_focal_weight=0.0):
         super().__init__()
         self.backbone = backbone
         self.tokenizer = tokenizer
@@ -33,6 +34,7 @@ class Expert(nn.Module):
         self.temperature = temperature
         self.slot_relation_weight = slot_relation_weight
         self.task = get_task(task)
+        self.existence_focal_weight = existence_focal_weight
         alpha = torch.tensor(focal_alpha, dtype=torch.float32) if focal_alpha is not None else None
         self.register_buffer("focal_alpha", alpha, persistent=False)
         if self.task.name == "existence" and head == "bart_slots" and slot_relation_weight != 0:
@@ -62,7 +64,7 @@ class Expert(nn.Module):
             backbone.gradient_checkpointing_enable()
             backbone.config.use_cache = False
         return cls(backbone, tokenizer, head, settings["temperature"], settings["slot_relation_weight"], task,
-                   focal_alpha=settings.get("focal_alpha"))
+                   focal_alpha=settings.get("focal_alpha"), existence_focal_weight=settings.get("existence_focal_weight", 0.0))
 
     def forward(self, batch, labels=None):
         inputs = {k: v for k, v in batch.items() if k in self.tokenizer.model_input_names}
@@ -102,7 +104,7 @@ class Expert(nn.Module):
                     slot_loss = focal_loss(log_probs, pairs[labels], slot_weights)
         loss = None
         if labels is not None:
-            relation_loss = focal_loss(scores.log_softmax(-1), labels, target_weights)
+            relation_loss = relation_focal_loss(scores.log_softmax(-1), labels, target_weights, self.existence_focal_weight)
             loss = relation_loss if slot_loss is None else slot_loss + self.slot_relation_weight * relation_loss
         return {"probabilities": (scores / self.temperature).softmax(-1), "scores": scores, "loss": loss, "detail": detail}
 
@@ -114,6 +116,7 @@ class Expert(nn.Module):
             torch.save(self.classifier.state_dict(), directory / "classifier.pt")
         metadata = {**self.task.metadata(), "head": self.head, "temperature": self.temperature,
                     "slot_relation_weight": self.slot_relation_weight, "relation_ids": self.relation_ids,
+                    "existence_focal_weight": self.existence_focal_weight,
                     "checkpoint_fingerprint": checkpoint_fingerprint(directory)}
         if self.focal_alpha is not None:
             metadata["focal_alpha"] = self.focal_alpha.tolist()
@@ -130,7 +133,8 @@ class Expert(nn.Module):
         tokenizer = AutoTokenizer.from_pretrained(directory / "tokenizer")
         loader = AutoModelForMaskedLM if meta["head"] == "bert_mlm" else (AutoModel if meta["head"] == "bert_cls" else AutoModelForSeq2SeqLM)
         model = cls(loader.from_pretrained(directory / "backbone"), tokenizer, meta["head"],
-                    meta["temperature"], meta["slot_relation_weight"], specification, focal_alpha=meta.get("focal_alpha"))
+                    meta["temperature"], meta["slot_relation_weight"], specification, focal_alpha=meta.get("focal_alpha"),
+                    existence_focal_weight=meta.get("existence_focal_weight", 0.0))
         if model.relation_ids != meta["relation_ids"]:
             raise ValueError("Relation token mapping changed")
         if meta["head"] == "bert_cls":

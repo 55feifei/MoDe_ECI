@@ -10,6 +10,8 @@
 
 专家训练对真实类别概率 `p_t` 计算 Focal Loss `-α_t * (1 - p_t)^2 * log(p_t)`，按预测目标取平均。`model.focal_alpha` 按任务标签顺序指定各类 α，缺省时各类 α 都是 1。`bert_mlm` 在查询 MASK 位置对任务的关系 token 归一化。`bert_cls` 对两个事件正文的 hidden states 分别取均值，拼接后经 MLP 分类，支持不连续和重叠 span。
 
+`configs/roberta_mlm_r2_evidence_direction_joint_focal.yaml` 用三分类 Focal 加 `existence_focal_weight` 倍的存在性 Focal 训练方向专家和 G1/G3 的融合分类。存在性概率为两个方向的概率之和，两个因果类共用 α。该配置的无因果与因果 α 分别为 0.25 和 0.75，存在性损失系数为 0.5。用 `scripts/create_config.py --existence-focal-weight` 为专家和门控同时设置系数并生成新的实验 ID。系数为 0 时使用单项 Focal。`decode --mode existence --threshold 0.5` 可从同一份三类预测评估存在性和方向。
+
 `bart_relation` 对固定单槽位预测关系 token。`bart_slots` 使用固定 decoder 模板 `In this context, <SLOT> causes <SLOT>.`，手工按 BART 约定右移。不同 gold 使用完全相同的 decoder 输入。
 
 | 标签 | 原因槽位 | 结果槽位 |

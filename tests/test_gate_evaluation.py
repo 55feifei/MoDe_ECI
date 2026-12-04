@@ -37,23 +37,28 @@ def test_teacher_values_mask_and_all_wrong():
 
 
 @pytest.mark.parametrize("objective", ["G1", "G2", "G3"])
-@pytest.mark.parametrize("focal_alpha", [None, [0.25, 0.75, 0.75]])
-def test_gate_losses_are_finite(objective, focal_alpha):
+@pytest.mark.parametrize("focal_alpha,existence_focal_weight", [
+    (None, 0.0), ([0.25, 0.75, 0.75], 0.0), ([0.25, 0.75, 0.75], 0.5),
+])
+def test_gate_losses_are_finite(objective, focal_alpha, existence_focal_weight):
     logits = torch.tensor([[1., 0., 3.]], requires_grad=True)
     q = torch.tensor([[[.7, .2, .1], [.1, .8, .1], [0., 0., 0.]]], requires_grad=True)
     mask = torch.tensor([[True, True, False]])
     loss = gate_loss(logits, q, torch.tensor([1]), mask,
                      {"objective": objective, "temperature": 1., "teacher_temperature": .1, "teacher_weight": .5,
-                      "focal_alpha": focal_alpha})
+                      "focal_alpha": focal_alpha, "existence_focal_weight": existence_focal_weight})
     active_weights = logits[0, :2].softmax(0)
     gold_prob = active_weights @ q[0, :2, 1]
     alpha = 1. if focal_alpha is None else focal_alpha[1]
+    existence_prob = active_weights @ q[0, :2, 1:].sum(-1)
     focal = -alpha * (1 - gold_prob).square() * gold_prob.log()
+    focal = focal - existence_focal_weight * alpha * (1 - existence_prob).square() * existence_prob.log()
     teacher = -active_weights[1].log()
     torch.testing.assert_close(loss, {"G1": focal, "G2": teacher, "G3": focal + 0.5 * teacher}[objective])
     loss.backward()
     assert q.grad is None
     assert torch.isfinite(logits.grad).all()
+    assert logits.grad[0, 2] == 0
     weights = masked_weights(logits, mask, top_k=1)
     assert weights.tolist() == [[1., 0., 0.]]
 

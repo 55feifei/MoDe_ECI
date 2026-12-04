@@ -114,14 +114,26 @@ def validate_config(config):
     """仅在配置边界检查会改变实验定义的选项。"""
     task = get_task(config.get("task", "direction"))
     for section in ("model", "gate"):
-        alpha = config[section].get("focal_alpha")
-        if alpha is None:
-            continue
-        if (not isinstance(alpha, (list, tuple)) or len(alpha) != task.num_labels
-                or not all(type(weight) in (int, float) and math.isfinite(weight) and weight >= 0 for weight in alpha)
-                or not any(alpha)):
+        settings = config[section]
+        alpha = settings.get("focal_alpha")
+        if alpha is not None and (
+            not isinstance(alpha, (list, tuple)) or len(alpha) != task.num_labels
+            or not all(type(weight) in (int, float) and math.isfinite(weight) and weight >= 0 for weight in alpha)
+            or not any(alpha)
+        ):
             raise ValueError(f"{section}.focal_alpha requires finite nonnegative weights in label order {task.labels} "
                              "with at least one positive weight")
+        weight = settings.get("existence_focal_weight", 0.0)
+        if type(weight) not in (int, float) or not math.isfinite(weight) or weight < 0:
+            raise ValueError(f"{section}.existence_focal_weight must be a finite nonnegative number")
+        if not weight:
+            continue
+        if task.name != "direction":
+            raise ValueError(f"{section}.existence_focal_weight requires task: direction")
+        if alpha is not None and alpha[1] != alpha[2]:
+            raise ValueError(f"{section}.focal_alpha must give both causal directions the same weight for joint focal loss")
+        if section == "model" and settings["head"] == "bart_slots" and not settings["slot_relation_weight"] > 0:
+            raise ValueError("Joint focal loss for bart_slots requires slot_relation_weight > 0")
     if task.name == "existence":
         if config["graph"]["enabled"] or "G" in config["branches"]:
             raise ValueError("Existence task does not support graph expert G")

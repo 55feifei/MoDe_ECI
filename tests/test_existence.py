@@ -87,12 +87,16 @@ def test_old_checkpoints_default_to_direction_and_gate_checks_task(assets, tmp_p
     expert.save(tmp_path / "expert")
     gate = QueryGate.create(config["branches"], dict(config["gate"], name=config["model"]["name"]))
     gate.save(tmp_path / "gate")
-    for path in (tmp_path / "expert/expert.json", tmp_path / "gate/gate.json"):
+    expert_metadata = tmp_path / "expert/expert.json"
+    for path in (expert_metadata, tmp_path / "gate/gate.json"):
         meta = read_json(path)
         meta.pop("task")
         meta.pop("label_names")
+        if path == expert_metadata:
+            meta.pop("existence_focal_weight")
         write_json(path, meta)
-    assert Expert.load(tmp_path / "expert").task.name == "direction"
+    loaded_expert = Expert.load(tmp_path / "expert")
+    assert loaded_expert.task.name == "direction" and loaded_expert.existence_focal_weight == 0.0
     loaded_gate = QueryGate.load(tmp_path / "gate")
     assert loaded_gate.task.name == "direction" and loaded_gate.encoder.config.model_type == "bert"
     with pytest.raises(ValueError, match="Task mismatch"):

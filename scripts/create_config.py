@@ -29,6 +29,8 @@ def main():
     parser.add_argument("--learning-rate", type=float)
     parser.add_argument("--focal-alpha", nargs="+", type=float,
                         help="Weights for expert and gate focal losses in task label order (NONE first)")
+    parser.add_argument("--existence-focal-weight", type=float,
+                        help="Auxiliary existence focal loss weight for direction experts and fusion gates")
     parser.add_argument("--teacher-temperature", type=float)
     parser.add_argument("--teacher-weight", type=float)
     args = parser.parse_args()
@@ -51,11 +53,14 @@ def main():
         config["model"]["warmup"] = True
     if args.demo_pretraining:
         config["model"]["demo_pretraining"] = True
-    if args.focal_alpha is not None:
+    if args.focal_alpha is not None or args.existence_focal_weight is not None:
         from mode_eci.io import validate_config
 
         for section in ("model", "gate"):
-            config[section]["focal_alpha"] = args.focal_alpha.copy()
+            if args.focal_alpha is not None:
+                config[section]["focal_alpha"] = args.focal_alpha.copy()
+            if args.existence_focal_weight is not None:
+                config[section]["existence_focal_weight"] = args.existence_focal_weight
         try:
             validate_config(config)
         except ValueError as error:

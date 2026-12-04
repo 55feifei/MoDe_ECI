@@ -109,6 +109,8 @@ def fixture_config(base, directory, head="bert_mlm"):
         config["experiment_id"] += "_existence"
     config["rules"]["mode"] = "lexical"
     config["model"].update(name=str(bart if head.startswith("bart") else bert), revision=None, head=head)
+    if head == "bart_slots" and config["model"].get("existence_focal_weight") and config["model"]["slot_relation_weight"] == 0:
+        config["model"]["slot_relation_weight"] = 1.0
     config["gate"].update(name=str(roberta), revision=None, epochs=1, patience=1, hidden_size=16)
     config["input"].update(max_length=256, demo_max_tokens=55, comparison_tokenizers=[])
     config["training"].update(device="cpu", cpu_threads=1, epochs=1, batch_size=8, accumulation_steps=2, precision="fp32")

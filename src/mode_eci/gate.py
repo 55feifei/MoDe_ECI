@@ -7,7 +7,7 @@ from torch import nn
 from transformers import AutoModel, AutoTokenizer
 
 from .io import checkpoint_fingerprint, read_json, write_json
-from .losses import focal_loss
+from .losses import relation_focal_loss
 from .prompts import register_tokens
 from .tasks import get_task
 
@@ -45,7 +45,7 @@ def gate_loss(logits, probabilities, labels, mask, settings):
     log_probs = fused.clamp(min=torch.finfo(fused.dtype).tiny, max=1.0).log()
     alpha = settings.get("focal_alpha")
     target_weights = log_probs.new_tensor(alpha)[labels] if alpha is not None else None
-    mix_loss = focal_loss(log_probs, labels, target_weights)
+    mix_loss = relation_focal_loss(log_probs, labels, target_weights, settings.get("existence_focal_weight", 0.0))
     targets, covered = teacher_targets(probabilities, labels, mask, settings["teacher_temperature"])
     log_weights = (logits / settings["temperature"]).masked_fill(~mask, -torch.inf).log_softmax(-1)
     log_weights = log_weights.masked_fill(~mask, 0)
